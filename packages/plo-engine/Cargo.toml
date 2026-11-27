@@ -1,0 +1,16 @@
+[package]
+name = "plo-engine"
+version = "0.1.0"
+edition = "2024"
+description = "PLO5 hand evaluation, canonicalization and Monte Carlo equity for the visualize-ev poker trainer"
+publish = false
+
+[dependencies]
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
+# Keep the full-deck enumeration tests fast without needing --release.
+[profile.test]
+opt-level = 3
