@@ -245,7 +245,7 @@ fn build_tables() -> Tables {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::card::parse_exact;
+    use crate::card::{for_each_five_card_hand, parse_exact};
     use std::collections::HashSet;
 
     fn rank_of(s: &str) -> HandRank {
@@ -279,21 +279,12 @@ mod tests {
         ];
         let mut hands = [0u32; 9];
         let mut classes: Vec<HashSet<u16>> = vec![HashSet::new(); 9];
-        let deck: Vec<Card> = (0..52).map(Card::from_index).collect();
-        for a in 0..52 {
-            for b in a + 1..52 {
-                for c in b + 1..52 {
-                    for d in c + 1..52 {
-                        for e in d + 1..52 {
-                            let r = eval5(&[deck[a], deck[b], deck[c], deck[d], deck[e]]).unwrap();
-                            let cat = r.category() as usize;
-                            hands[cat] += 1;
-                            classes[cat].insert(r.value());
-                        }
-                    }
-                }
-            }
-        }
+        for_each_five_card_hand(|hand| {
+            let r = eval5(hand).unwrap();
+            let cat = r.category() as usize;
+            hands[cat] += 1;
+            classes[cat].insert(r.value());
+        });
         for (cat, count) in expected {
             assert_eq!(hands[cat as usize], count, "{cat:?} hand count");
             assert_eq!(

@@ -54,6 +54,28 @@ impl fmt::Display for DuplicateCard {
 
 impl std::error::Error for DuplicateCard {}
 
+/// Deck mask of `cards`. Repeated cards collapse into one bit; use
+/// [`distinct_mask`] when repeats must be caught.
+pub fn mask_of(cards: &[Card]) -> u64 {
+    cards.iter().fold(0, |m, c| m | c.bit())
+}
+
+/// Calls `f` with each of the 2,598,960 five-card hands in a full deck.
+pub(crate) fn for_each_five_card_hand(mut f: impl FnMut(&[Card; 5])) {
+    let deck: Vec<Card> = (0..52).map(Card::from_index).collect();
+    for a in 0..52 {
+        for b in a + 1..52 {
+            for c in b + 1..52 {
+                for d in c + 1..52 {
+                    for e in d + 1..52 {
+                        f(&[deck[a], deck[b], deck[c], deck[d], deck[e]]);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Deck mask of `cards`, or the first card that repeats.
 pub fn distinct_mask(cards: &[Card]) -> Result<u64, DuplicateCard> {
     let mut mask = 0u64;

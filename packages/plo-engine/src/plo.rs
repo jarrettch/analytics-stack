@@ -14,7 +14,7 @@
 //!   simulation, which deals from a deck and can't repeat a card. Debug builds
 //!   still assert it.
 
-use crate::card::{Card, DuplicateCard, distinct_mask};
+use crate::card::{Card, DuplicateCard, distinct_mask, mask_of};
 use crate::eval::{HandRank, RANK_KEYS, tables};
 
 const NO_SUIT: u8 = 4;
@@ -106,10 +106,6 @@ impl Board {
         }
         HandRank::from_table(best)
     }
-}
-
-fn mask_of(cards: &[Card]) -> u64 {
-    cards.iter().fold(0, |m, c| m | c.bit())
 }
 
 /// Checked one-off evaluation: rejects any card that appears twice across
