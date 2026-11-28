@@ -40,7 +40,7 @@ apps/visualize-ev/app/poker/  Next.js pages (Vercel): rankings browser + drill
    - **Definition:** board-relative. Hero has the nuts when no two cards outside the board would make a better hand with that board, ignoring which cards hero or the opponents hold. Ties count as nuts (two players holding the nut straight both have it).
    - The nuts *test* depends only on hero's hand and the board, but the *frequency* also depends on which boards get dealt. Restricted opponent ranges remove cards unevenly and skew the boards, so pooling every scenario would tie `nut_freq` to the scenario mix.
    - So `nut_freq` is one number per hand, measured only on boards dealt uniformly from the 47 cards hero doesn't hold. The random-opponent (r100) runs supply these: random opponents remove cards evenly, so their boards are uniform.
-   - **Cost:** checking every two-card pair against the board costs ~100× a showdown, which would blow the compute budget. Work out the nut hand once per board from its texture (flush possible, straight possible, paired), or check only when hero's hand could plausibly be the nuts. Benchmark before milestone 4 relies on it.
+   - **Cost (measured, milestone 4):** checking every two-card pair against the board costs ~100× a showdown. Instead, a table holds the nut hand for each of the 2,598,960 boards (5 MB, built in ~0.3 s), and each check is one lookup. It adds ~340 ns per pass-1 deal (cache misses on the table), taking pass 1 from 2.4 to 3.9 minutes. The table is tested against all 1,081 pairs on 3,000 random boards.
 5. **Correctness tests.**
    - Exactly-2-hole-cards rule (board flush with one suited hole card ≠ flush).
    - Known-equity spot checks vs a published PLO5 equity calculator.
@@ -63,15 +63,48 @@ apps/visualize-ev/app/poker/  Next.js pages (Vercel): rankings browser + drill
 | Players at showdown | 2 (BvB / heads-up / 3-bet pots), 3, 4, 5, 6 (6-max limped pots often go 5–6 ways) |
 | Opponent range | random (100%), top 90%, 70%, 50%, 30%, 20%, 10%, 5% |
 
+Not every cell exists: r20, r10 and r5 cover 2–3 players only. See **Pass-2 scope** below.
+
 The narrow columns (r20, r10, r5) exist for **raising** ranges. A player's raise is graded against a range about as wide as their PFR, not their VPIP (see Facing action).
 
-Opponent ranges are defined as "top X% of hands by the **pass 1** ranking" (equity vs random, 4-way). Pass 2 computes equity vs those ranges. Opponent hands are dealt as physical cards from the remaining deck (card removal is real), with each class weighted by its combo count.
+Opponent ranges are defined as "top X% of hands by the **pass 1** ranking" (equity vs random, 4-way). Classes are added best first until they cover X% of the 2,598,960 raw hands. The class that crosses the line is included, so each range is slightly wider than X% (by less than one class, under 24 combos; the current ranges overshoot by 0–16 combos, recorded in the metadata's `range_combos`). Pass 2 computes equity vs those ranges. Opponent hands are dealt as physical cards from the remaining deck (card removal is real), with each class weighted by its combo count.
 
-**Lineup blending** (e.g. a 90, a 70 and a 30 behind you) is approximated in the UI by averaging the relevant columns at the lineup's table size. Equity against a mixed lineup cannot in general be recovered by averaging equity against uniform lineups, so the UI labels blended numbers as approximate. The Phase 2 WASM calculator simulates the actual lineup and replaces the approximation.
+**Pass-2 scope (measured, milestone 4).** Dealing several opponents from one range has two methods, and neither works everywhere:
 
-**Shared deals.** One deal of five opponents and a board serves every table size: k-way equity uses the first k−1 opponents. That is 6 showdown evaluations per deal instead of 2+3+4+5+6 = 20. Each column is still an unbiased estimate with a valid measured SE, but columns for the same hand at different table sizes are correlated. Never combine `se_` values *across* table sizes as if independent; a cross-size difference or blend needs the covariance. (Blending a lineup stays within one table size, so it's unaffected.)
+- **Exact:** draw every opponent's hand from the range and throw out the whole deal on any card collision. Every compatible set of hands gets equal weight, as in a real deal. But the surviving share collapses with table size: under 0.1% at 6-way even for r90, because five random hands rarely miss hero and each other.
+- **Sequential:** deal opponents one at a time, each redrawing only its own hand until it fits. Always fast, and exact against random hands. But it ignores how later opponents' hands constrain earlier ones, such as two tight ranges competing for the same aces.
 
-**Compute budget (measured, milestone 3).** Pass 1 (r100, all 134,459 classes × 20k deals, 2–6 way) took **143.5 s** on the M5 (10 threads): 534 ns per deal per thread, about 89 ns per player evaluation. The full grid is 8 range columns × 134,459 × 20k ≈ 21.5 billion deals, so roughly **20 minutes of showdown work**. That excludes two costs not yet measured: sampling opponents from a restricted range (pass 2) and the nut check (milestone 4). Benchmark both on a sample before the full run. If either runs long, cut trials for hands far from any decision threshold.
+Sequential minus exact, measured on 7 hands at 100k deals each. Each entry is the **largest difference observed in this sample**, not a bound over all hands. Our sampling noise is ±0.35 points at 20k. Reproduce with `cargo run --release --example dealing_bias -- pass1.csv`.
+
+| Range | 3-way | 4-way | 5-way |
+|---|---|---|---|
+| r90 | 0.11 pts | 0.51 | 0.43 |
+| r70 | 0.39 | 0.56 | 0.52 |
+| r50 | 0.26 | 0.48 | exact too slow |
+| r30 | 0.29 | 0.66 | exact too slow |
+| r20 | 0.37 | 0.74 | exact too slow |
+| r10 | 0.43 | 0.95 | exact too slow |
+| r5 | 0.58 | **2.16** | exact too slow |
+
+So v1 computes:
+
+- **r20, r10 and r5, which are raising ranges: exact, at 2–3 players only.** Raised and 3-bet pots rarely go wider, and exact dealing is cheap there. The 4–6-way columns don't exist for these ranges.
+- **r90, r70, r50 and r30: sequential, at every size.** In the sample, the largest observed difference is about 0.5–0.7 points where it can be measured. Other hands may differ by more. 6-way can't be measured, because exact dealing can't reach it, so its bias is **unknown**; it's expected to be somewhat larger.
+
+**The UI must say so.** Equities against r90–r30 at 4–6 players are approximate. Their `se_` covers sampling noise only, not the dealing bias, so a hand's error is larger than `se_` says. The rankings page and drill label these cells as approximate. Hands whose scores differ by less than the bias shouldn't be graded as clearly different.
+
+A method that is exact at every size exists: deal the board first, then each opponent sequentially, and weight each deal by how many range hands each opponent could have held. It's deferred; see Open questions.
+
+**Lineup blending** (e.g. a 90, a 70 and a 30 behind you) is approximated in the UI by averaging the relevant columns at the lineup's table size. Equity against a mixed lineup cannot in general be recovered by averaging equity against uniform lineups, so the UI labels blended numbers as approximate. A lineup that includes r20, r10 or r5 can only be blended at 2–3 players, because those columns don't exist wider. The Phase 2 WASM calculator simulates the actual lineup and replaces the approximation.
+
+**Shared deals (pass 1 only).** One deal of five opponents and a board serves every table size: k-way equity uses the first k−1 opponents. That is 6 showdown evaluations per deal instead of 2+3+4+5+6 = 20. Each column is still an unbiased estimate with a valid measured SE, but columns for the same hand at different table sizes are correlated. Never combine `se_` values *across* table sizes as if independent; a cross-size difference or blend needs the covariance. (Blending a lineup stays within one table size, so it's unaffected.)
+
+Pass 2 can't share deals this way. A tight range removes cards unevenly, for example extra aces, so a board dealt around five range hands is skewed for the smaller tables. Each table size gets its own deals, so pass-2 columns for one hand are independent of each other.
+
+**Compute budget (measured).** All runs are on the M5 with 10 threads and 20k deals per hand per column.
+
+- **Pass 1** (r100, 2–6 way) took **143.5 s**: 534 ns per deal per thread, about 89 ns per player evaluation. With the nut check it projects to **3.9 min**.
+- **Pass 2** (the scope above) projects to **~135–140 min**, from a 300-hand sample: about 1.2 µs per accepted deal. It costs more than pass 1 because every table size needs its own deals. Every hand × range × size cell in the sample reached its full 20k.
 
 ## Dataset schema
 
@@ -83,7 +116,8 @@ combos          int      raw combos in this class
 eq_2w_r100      float    equity, heads-up vs random
 eq_3w_r100      float    equity, 3-way vs random
 eq_4w_r100 … eq_6w_r100  float
-eq_2w_r90 … eq_6w_r5     equity vs range widths
+eq_2w_r90 … eq_6w_r30    equity vs the wide ranges, 2–6 way
+eq_2w_r20 … eq_3w_r5     equity vs the raising ranges, 2–3 way only (see Pass-2 scope)
 nut_freq        float    board-relative nut frequency (see Engine §4)
 features        object   suitedness (ds/ss/rainbow), nut_suit (bool), connected_count,
                          top_rank, pair_rank, danglers, has_trips
@@ -96,13 +130,20 @@ dataset_version   string   bumped whenever parameters or engine change
 engine_commit     string   git SHA of plo-engine that produced it
 seed              int      RNG seed
 trials_per_hand   int      default per scenario (per-hand counts live in n_<scenario> when they vary)
-range_columns     list     the X% values and the pass-1 cutoffs that define them
-created_at        string   ISO timestamp
+range_columns     list     the X% values; range_classes, range_combos and range_cutoffs
+                           (pass-1 eq_4w_r100 of the last class in) define them
+ranking           object   pass 2 only: the pass-1 CSV's SHA-256 and its metadata, embedded
+created_at        string   ISO timestamp, UTC
+csv_sha256        string   hash of the CSV this record describes
 ```
 
-**Standard error is measured, not assumed.** A trial's payout is 0, 1 or a split share (1/2, 1/3, …), not a win/loss, so √(p(1−p)/n) is only an upper bound. (Payouts lie in [0, 1], so their variance is at most p(1−p); at 20k trials that bound is ~0.35 points of equity.) The simulation accumulates payout sum and sum of squares per hand per scenario, and the full dataset stores `se_<scenario>` next to each `eq_<scenario>` column. If trial counts vary, it also stores `n_<range>` per hand and range column; all table sizes share one set of deals, so the count never differs across sizes. The slimmed frontend JSON may drop these columns. If it does, its metadata carries a single value labeled as a *conservative standard-error bound*, √(0.25/n) using the smallest trial count included, not a measured SE. The UI uses SE to flag hands whose scores are within error of each other.
+The metadata is written after its CSV. Its `csv_sha256` is how a reader knows the pair belongs together and the run finished. Pass 2 refuses a ranking file unless it lists every class exactly once, with matching hand strings and equities in [0, 1], and unless its pass-1 metadata says it was a full run whose hash matches.
+
+**Standard error is measured, not assumed.** A trial's payout is 0, 1 or a split share (1/2, 1/3, …), not a win/loss, so √(p(1−p)/n) is only an upper bound. (Payouts lie in [0, 1], so their variance is at most p(1−p); at 20k trials that bound is ~0.35 points of equity.) The simulation accumulates payout sum and sum of squares per hand per scenario, and the full dataset stores `se_<scenario>` next to each `eq_<scenario>` column. Pass 2 also stores `n_<scenario>`, the number of deals that landed. It's normally the full 20k. It falls short only when hero's cards leave the range almost nothing to deal, for example hero holding the aces a tight range needs, and the run caps attempts at 200 per wanted deal. Because pass 2 deals each table size separately, the count can differ across sizes. Pass 1 always reaches its full count. The slimmed frontend JSON may drop these columns. If it does, its metadata carries a single value labeled as a *conservative standard-error bound*, √(0.25/n) using the smallest trial count included, not a measured SE. The UI uses SE to flag hands whose scores are within error of each other.
 
 Format: Parquet or gzipped JSON (~134k rows; well under a few MB compressed). Frontend loads a slimmed JSON.
+
+**Milestone 4 writes two CSVs, pass 1 and pass 2, each with its metadata.** Joining them into the one-row-per-hand dataset, computing `features`, and producing the slimmed browser file happen in milestone 5. That's where the hosting question gets decided too (see Open questions).
 
 ## Ranking formula
 
@@ -142,7 +183,7 @@ Simplifications, all editable:
 | Open (unopened pot) | by position | fold / limp / raise | existing thresholds |
 | Facing limps | 3–6w | fold / overlimp / iso-raise | wide limp columns; nut-heavy hands overlimp in position, high-equity hands iso |
 | Facing a raise | 2–3w | fold / call / 3-bet | raiser's raise column; 3-bet zone = top of range vs that column |
-| Raise + caller(s) | 3–6w | fold / call / 3-bet | columns for the expected table size; favors calling nut-heavy hands over 3-betting |
+| Raise + caller(s) | 3–6w | fold / call / 3-bet | columns for the expected table size; favors calling nut-heavy hands over 3-betting. **v1:** 4–6-way spots only deal raisers whose raise column is r30 or wider (Loose, Maniac). r20/r10/r5 have no 4–6-way columns (see Pass-2 scope), so tighter raisers (Station, Tight-passive, TAG) appear only in 3-way raise + caller spots. |
 | Facing a 3-bet | 2w | fold / call / 4-bet | 2w columns vs the 3-bettor's 3-bet column |
 | BvB | 2w | SB: fold / complete / raise; BB: check / raise vs complete, fold / call / 3-bet vs raise | 2w columns, SB out of position penalty |
 | Heads-up | 2w | same as BvB by role | 2w columns |
@@ -182,6 +223,8 @@ OBS clip analysis / hand-history reconstruction is a separate later project, not
 
 - Commit the dataset to the repo vs host it (Vercel static / object storage)?
 - Position thresholds: start from the defaults above, then adjust from actual table results.
-- Validate pass-1 order against a public PLO5 ranking table before trusting pass 2.
+- ~~Validate pass-1 order against a public PLO5 ranking table.~~ No published PLO5 equity-vs-random table turned up (searched 2026-11-27). The PLO Mastermind spot checks (Engine §5) stand in for it.
+- Exact pass-2 dealing at every size (board first, then weighted sequential opponents). It would add the r20/r10/r5 columns at 4–6 way and remove the ≤0.7-point bias from the wide ranges. The estimated cost is 1–3 hours of compute plus a day of work. Worth it only if the trainer's grades turn out to be sensitive at that level.
+- Pass 2 needs a check against an outside calculator that accepts ranges.
 - Player-type presets: the raise and 3-bet columns are first guesses from PFR. Check them against how real 90/10 and 50/5 players' raises actually look before trusting facing-raise grades.
 - Does the 6-way column pay for itself? 6-way showdowns cost the most to simulate; drop it if 5-way is close enough in practice.
