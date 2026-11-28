@@ -40,7 +40,7 @@ apps/visualize-ev/app/poker/  Next.js pages (Vercel): rankings browser + drill
    - **Definition:** board-relative. Hero has the nuts when no two cards outside the board would make a better hand with that board, ignoring which cards hero or the opponents hold. Ties count as nuts (two players holding the nut straight both have it).
    - The nuts *test* depends only on hero's hand and the board, but the *frequency* also depends on which boards get dealt. Restricted opponent ranges remove cards unevenly and skew the boards, so pooling every scenario would tie `nut_freq` to the scenario mix.
    - So `nut_freq` is one number per hand, measured only on boards dealt uniformly from the 47 cards hero doesn't hold. The random-opponent (r100) runs supply these: random opponents remove cards evenly, so their boards are uniform.
-   - **Cost (measured, milestone 4):** checking every two-card pair against the board costs ~100× a showdown. Instead, a table holds the nut hand for each of the 2,598,960 boards (5 MB, built in ~0.3 s), and each check is one lookup. It adds ~340 ns per pass-1 deal (cache misses on the table), taking pass 1 from 2.4 to 3.9 minutes. The table is tested against all 1,081 pairs on 3,000 random boards.
+   - **Cost (measured, milestone 4):** checking every two-card pair against the board costs ~100× a showdown. Instead, a table holds the nut hand for each of the 2,598,960 boards (5 MB, built in ~0.3 s), and each check is one lookup. On the full run it costs almost nothing: 548 ns per deal against 534 without it, and pass 1 takes 147 s against 143.5 s. (A 2,000-hand sample had suggested +340 ns, but that sample was paying for the one-time table build.) The table is tested against all 1,081 pairs on 3,000 random boards.
 5. **Correctness tests.**
    - Exactly-2-hole-cards rule (board flush with one suited hole card ≠ flush).
    - Known-equity spot checks vs a published PLO5 equity calculator.
@@ -89,13 +89,31 @@ Sequential minus exact, measured on 7 hands at 100k deals each. Each entry is th
 So v1 computes:
 
 - **r20, r10 and r5, which are raising ranges: exact, at 2–3 players only.** Raised and 3-bet pots rarely go wider, and exact dealing is cheap there. The 4–6-way columns don't exist for these ranges.
-- **r90, r70, r50 and r30: sequential, at every size.** In the sample, the largest observed difference is about 0.5–0.7 points where it can be measured. Other hands may differ by more. 6-way can't be measured, because exact dealing can't reach it, so its bias is **unknown**; it's expected to be somewhat larger.
+- **r90, r70, r50 and r30: sequential, at every size.** In the sample, the largest observed difference is about 0.5–0.7 points where it can be measured. Other hands may differ by more. Beyond the table (6-way for every range, 5-way for r50 and r30), exact dealing can't reach, so the bias there is **unknown**.
 
-**The UI must say so.** Equities against r90–r30 at 4–6 players are approximate. Their `se_` covers sampling noise only, not the dealing bias, so a hand's error is larger than `se_` says. The rankings page and drill label these cells as approximate. Hands whose scores differ by less than the bias shouldn't be graded as clearly different.
+**Multiway result that needs explaining (full pass 2, `afd0594`).** The average hero hand's equity, weighted by combos, should fall as opponents tighten. It does at 3–4 players, but not at 5–6:
+
+| Players | r90 | r70 | r50 | r30 |
+|---|---|---|---|---|
+| 4 | 24.37% | 23.61% | 23.09% | 22.74% |
+| 5 | 19.48 | 18.90 | 18.65 | **18.75** |
+| 6 | 16.22 | 15.78 | 15.78 | **16.38** |
+
+This isn't proof of an error. Hands are ranked by 4-way equity against random hands, and that order needn't hold against tight ranges that block each other at a full table. Card competition happens under exact dealing too: five opponents can't all hold the same aces. What's specific to sequential dealing is that early opponents get their hands without regard to how many compatible hands remain for later ones, which shifts the weight of whole lineups. Sequential-dealing bias is the suspected cause, but only an exact or independently checked reference for the same spots can confirm it.
+
+So the pass-2 cells fall into three tiers:
+
+| Tier | Cells | Use |
+|---|---|---|
+| Measured | 2-way for every range; r90 and r70 at 3–5 players; r50 and r30 at 3–4; r20, r10 and r5 at 3 | Supported. Labeled approximate at 4–5 players |
+| Unvalidated | r90 and r70 at 6 players; r50 at 5–6 | Supported, labeled **unvalidated multiway estimate** |
+| Excluded | r30 at 5–6 players | Kept in the CSV for research. The dataset loader leaves them out of supported rankings, lineup blending and drill grading. Reason: **unvalidated multiway estimates; sequential-dealing bias suspected** |
+
+**The UI must say so.** Equities against r90–r30 at 4+ players are approximate, and the unvalidated cells say so. Their `se_` covers sampling noise only, not the dealing bias, so a hand's error is larger than `se_` says. The rankings page and drill label these cells. Hands whose scores differ by less than the bias shouldn't be graded as clearly different. The seven-hand comparison doesn't certify every hand, even within the measured tier.
 
 A method that is exact at every size exists: deal the board first, then each opponent sequentially, and weight each deal by how many range hands each opponent could have held. It's deferred; see Open questions.
 
-**Lineup blending** (e.g. a 90, a 70 and a 30 behind you) is approximated in the UI by averaging the relevant columns at the lineup's table size. Equity against a mixed lineup cannot in general be recovered by averaging equity against uniform lineups, so the UI labels blended numbers as approximate. A lineup that includes r20, r10 or r5 can only be blended at 2–3 players, because those columns don't exist wider. The Phase 2 WASM calculator simulates the actual lineup and replaces the approximation.
+**Lineup blending** (e.g. a 90, a 70 and a 30 behind you) is approximated in the UI by averaging the relevant columns at the lineup's table size. Equity against a mixed lineup cannot in general be recovered by averaging equity against uniform lineups, so the UI labels blended numbers as approximate. A lineup that includes r20, r10 or r5 can only be blended at 2–3 players, because those columns don't exist wider. A lineup that includes r30 can only be blended at 2–4 players, because its 5–6-way columns are excluded. The Phase 2 WASM calculator simulates the actual lineup and replaces the approximation.
 
 **Shared deals (pass 1 only).** One deal of five opponents and a board serves every table size: k-way equity uses the first k−1 opponents. That is 6 showdown evaluations per deal instead of 2+3+4+5+6 = 20. Each column is still an unbiased estimate with a valid measured SE, but columns for the same hand at different table sizes are correlated. Never combine `se_` values *across* table sizes as if independent; a cross-size difference or blend needs the covariance. (Blending a lineup stays within one table size, so it's unaffected.)
 
@@ -103,8 +121,8 @@ Pass 2 can't share deals this way. A tight range removes cards unevenly, for exa
 
 **Compute budget (measured).** All runs are on the M5 with 10 threads and 20k deals per hand per column.
 
-- **Pass 1** (r100, 2–6 way) took **143.5 s**: 534 ns per deal per thread, about 89 ns per player evaluation. With the nut check it projects to **3.9 min**.
-- **Pass 2** (the scope above) projects to **~135–140 min**, from a 300-hand sample: about 1.2 µs per accepted deal. It costs more than pass 1 because every table size needs its own deals. Every hand × range × size cell in the sample reached its full 20k.
+- **Pass 1** (r100, 2–6 way) took **143.5 s**: 534 ns per deal per thread, about 89 ns per player evaluation. With the nut check, the full run (`afd0594`) took **147.4 s**.
+- **Pass 2** (the scope above) was projected at **~135–140 min** from a 300-hand sample (about 1.2 µs per accepted deal). The full run (`afd0594`) took **164 min**, but the laptop was on battery and throttled for part of it; before that it was tracking the projection. 53.5% of attempted deals were accepted, and every hand × range × size cell reached its full 20k. It costs more than pass 1 because every table size needs its own deals.
 
 ## Dataset schema
 
@@ -183,7 +201,7 @@ Simplifications, all editable:
 | Open (unopened pot) | by position | fold / limp / raise | existing thresholds |
 | Facing limps | 3–6w | fold / overlimp / iso-raise | wide limp columns; nut-heavy hands overlimp in position, high-equity hands iso |
 | Facing a raise | 2–3w | fold / call / 3-bet | raiser's raise column; 3-bet zone = top of range vs that column |
-| Raise + caller(s) | 3–6w | fold / call / 3-bet | columns for the expected table size; favors calling nut-heavy hands over 3-betting. **v1:** 4–6-way spots only deal raisers whose raise column is r30 or wider (Loose, Maniac). r20/r10/r5 have no 4–6-way columns (see Pass-2 scope), so tighter raisers (Station, Tight-passive, TAG) appear only in 3-way raise + caller spots. |
+| Raise + caller(s) | 3–6w | fold / call / 3-bet | columns for the expected table size; favors calling nut-heavy hands over 3-betting. **v1:** 4-way spots only deal raisers whose raise column is r30 or wider (Loose, Maniac), and 5–6-way spots only r50 or wider (Maniac), since r30 at 5–6 players is excluded (see Pass-2 scope). r20/r10/r5 have no 4–6-way columns, so tighter raisers (Station, Tight-passive, TAG) appear only in 3-way raise + caller spots. |
 | Facing a 3-bet | 2w | fold / call / 4-bet | 2w columns vs the 3-bettor's 3-bet column |
 | BvB | 2w | SB: fold / complete / raise; BB: check / raise vs complete, fold / call / 3-bet vs raise | 2w columns, SB out of position penalty |
 | Heads-up | 2w | same as BvB by role | 2w columns |
@@ -224,7 +242,7 @@ OBS clip analysis / hand-history reconstruction is a separate later project, not
 - Commit the dataset to the repo vs host it (Vercel static / object storage)?
 - Position thresholds: start from the defaults above, then adjust from actual table results.
 - ~~Validate pass-1 order against a public PLO5 ranking table.~~ No published PLO5 equity-vs-random table turned up (searched 2026-11-27). The PLO Mastermind spot checks (Engine §5) stand in for it.
-- Exact pass-2 dealing at every size (board first, then weighted sequential opponents). It would add the r20/r10/r5 columns at 4–6 way and remove the ≤0.7-point bias from the wide ranges. The estimated cost is 1–3 hours of compute plus a day of work. Worth it only if the trainer's grades turn out to be sensitive at that level.
+- Exact pass-2 dealing at every size (board first, then weighted sequential opponents). It would add the r20/r10/r5 columns at 4–6 way and remove the ≤0.7-point bias from the wide ranges. The estimated cost is 1–3 hours of compute plus a day of work. It's also the way to settle the 5–6-way result in Pass-2 scope, and to bring r30 at 5–6 players back if the bias turns out small. Weighted deals need weight-aware uncertainty: ordinary payout SE doesn't carry over, so each cell must report its effective sample size as well as an SE that accounts for the weights.
 - Pass 2 needs a check against an outside calculator that accepts ranges.
 - Player-type presets: the raise and 3-bet columns are first guesses from PFR. Check them against how real 90/10 and 50/5 players' raises actually look before trusting facing-raise grades.
 - Does the 6-way column pay for itself? 6-way showdowns cost the most to simulate; drop it if 5-way is close enough in practice.
