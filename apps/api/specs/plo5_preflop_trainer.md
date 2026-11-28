@@ -44,6 +44,16 @@ apps/visualize-ev/app/poker/  Next.js pages (Vercel): rankings browser + drill
 5. **Correctness tests.**
    - Exactly-2-hole-cards rule (board flush with one suited hole card ≠ flush).
    - Known-equity spot checks vs a published PLO5 equity calculator.
+     - **Done 2026-11-27 (pass 1, against random hands), using PLO Mastermind.** Its headline number is equity (win + split share), the same quantity as `eq_`. Ours are 20k deals per hand, with a standard error of about 0.2–0.35 points. Mastermind rounds to 0.1 and doesn't report its own sampling error.
+
+       | Hand | Players | Ours | Mastermind | Gap |
+       |---|---|---|---|---|
+       | AsAhJdTsTh | 2 | 66.13% | 66.2% | −0.07 |
+       | AsAhJdTsTh | 6 | 31.83% | 31.7% | +0.13 |
+       | JsTh9s8h7d | 6 | 21.51% | 21.5% | +0.01 |
+       | 9s7h5d3c2s | 6 | 11.41% | 11.8% | −0.39 |
+
+       Every gap is under 2 of our standard errors, and the gaps point both ways. RIO gives heads-up only: it had AsAhJdTsTh at 66.57% (+0.44 vs ours) and AsAhKsQhJd at 63.72% (−0.24 vs our 63.96%). Pass 2 needs its own check against a calculator that accepts ranges.
    - Canonicalization round-trip: every raw combo maps to one class; counts sum to C(52,5).
 
 ## Scenarios (precompute grid)
@@ -59,7 +69,9 @@ Opponent ranges are defined as "top X% of hands by the **pass 1** ranking" (equi
 
 **Lineup blending** (e.g. a 90, a 70 and a 30 behind you) is approximated in the UI by averaging the relevant columns at the lineup's table size. Equity against a mixed lineup cannot in general be recovered by averaging equity against uniform lineups, so the UI labels blended numbers as approximate. The Phase 2 WASM calculator simulates the actual lineup and replaces the approximation.
 
-**Compute budget.** 5 table sizes × 8 range columns = 40 scenarios. At 20k trials per hand that is ~108 billion trials. Measured showdown cost on the M5 is ~210 ns per player (milestone 1), so roughly 25 core-hours, or ~3–4 hours across all cores, before range sampling and nut checks. Benchmark a representative slice in milestone 3 before committing to the full grid. If it runs long, cut trials for hands far from any decision threshold.
+**Shared deals.** One deal of five opponents and a board serves every table size: k-way equity uses the first k−1 opponents. That is 6 showdown evaluations per deal instead of 2+3+4+5+6 = 20. Each column is still an unbiased estimate with a valid measured SE, but columns for the same hand at different table sizes are correlated. Never combine `se_` values *across* table sizes as if independent; a cross-size difference or blend needs the covariance. (Blending a lineup stays within one table size, so it's unaffected.)
+
+**Compute budget (measured, milestone 3).** Pass 1 (r100, all 134,459 classes × 20k deals, 2–6 way) took **143.5 s** on the M5 (10 threads): 534 ns per deal per thread, about 89 ns per player evaluation. The full grid is 8 range columns × 134,459 × 20k ≈ 21.5 billion deals, so roughly **20 minutes of showdown work**. That excludes two costs not yet measured: sampling opponents from a restricted range (pass 2) and the nut check (milestone 4). Benchmark both on a sample before the full run. If either runs long, cut trials for hands far from any decision threshold.
 
 ## Dataset schema
 
@@ -88,7 +100,7 @@ range_columns     list     the X% values and the pass-1 cutoffs that define them
 created_at        string   ISO timestamp
 ```
 
-**Standard error is measured, not assumed.** A trial's payout is 0, 1 or a split share (1/2, 1/3, …), not a win/loss, so √(p(1−p)/n) is only an upper bound. (Payouts lie in [0, 1], so their variance is at most p(1−p); at 20k trials that bound is ~0.35 points of equity.) The simulation accumulates payout sum and sum of squares per hand per scenario, and the full dataset stores `se_<scenario>` next to each `eq_<scenario>` column. If trial counts vary, it also stores `n_<scenario>` per hand. The slimmed frontend JSON may drop these columns. If it does, its metadata carries a single value labeled as a *conservative standard-error bound*, √(0.25/n) using the smallest trial count included, not a measured SE. The UI uses SE to flag hands whose scores are within error of each other.
+**Standard error is measured, not assumed.** A trial's payout is 0, 1 or a split share (1/2, 1/3, …), not a win/loss, so √(p(1−p)/n) is only an upper bound. (Payouts lie in [0, 1], so their variance is at most p(1−p); at 20k trials that bound is ~0.35 points of equity.) The simulation accumulates payout sum and sum of squares per hand per scenario, and the full dataset stores `se_<scenario>` next to each `eq_<scenario>` column. If trial counts vary, it also stores `n_<range>` per hand and range column; all table sizes share one set of deals, so the count never differs across sizes. The slimmed frontend JSON may drop these columns. If it does, its metadata carries a single value labeled as a *conservative standard-error bound*, √(0.25/n) using the smallest trial count included, not a measured SE. The UI uses SE to flag hands whose scores are within error of each other.
 
 Format: Parquet or gzipped JSON (~134k rows; well under a few MB compressed). Frontend loads a slimmed JSON.
 
