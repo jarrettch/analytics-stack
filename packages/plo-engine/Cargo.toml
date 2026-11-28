@@ -2,10 +2,12 @@
 name = "plo-engine"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.87"
 description = "PLO5 hand evaluation, canonicalization and Monte Carlo equity for the visualize-ev poker trainer"
 publish = false
 
 [dependencies]
+rayon = "1.12.0"
 
 [profile.release]
 lto = "fat"

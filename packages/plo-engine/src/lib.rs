@@ -5,6 +5,7 @@ pub mod canon;
 pub mod card;
 pub mod eval;
 pub mod plo;
+pub mod sim;
 
 pub use canon::{CLASS_COUNT, Classes, HandClass, RAW_HAND_COUNT, canonicalize};
 pub use card::{
