@@ -79,7 +79,7 @@ fn unpack(key: u32) -> [Card; 5] {
     cards
 }
 
-fn relabel(cards: &[Card; 5], perm: &[u8; 4]) -> [Card; 5] {
+pub(crate) fn relabel(cards: &[Card; 5], perm: &[u8; 4]) -> [Card; 5] {
     cards.map(|c| Card::new(c.rank(), perm[c.suit() as usize]))
 }
 
@@ -188,12 +188,7 @@ impl Classes {
 mod tests {
     use super::*;
     use crate::card::{mask_of, parse_exact};
-    use std::sync::OnceLock;
-
-    fn classes() -> &'static Classes {
-        static CLASSES: OnceLock<Classes> = OnceLock::new();
-        CLASSES.get_or_init(Classes::build)
-    }
+    use crate::test_util::classes;
 
     fn class(id: u32) -> &'static HandClass {
         classes().get(id).unwrap()

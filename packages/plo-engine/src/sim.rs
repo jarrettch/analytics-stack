@@ -1,4 +1,5 @@
-//! Monte Carlo equity against random opponents (pass 1).
+//! Monte Carlo equity against random opponents (pass 1), plus how often hero
+//! makes the nuts.
 //!
 //! Each trial deals five random opponent hands and a five-card board from
 //! the 47 cards hero doesn't hold. One deal serves every table size: k-way
@@ -14,9 +15,11 @@
 //! Reproducible: each hand's random stream is seeded from (run seed, class
 //! id), so results don't depend on thread count or scheduling.
 
-use crate::card::{Card, DuplicateCard, distinct_mask};
+use crate::card::{Card, DuplicateCard, distinct_mask, mask_of};
 use crate::eval::HandRank;
+use crate::nuts::nut_rank;
 use crate::plo::{Board, Hole};
+use crate::range::Range;
 
 /// Largest table simulated. Six-max.
 pub const MAX_PLAYERS: usize = 6;
@@ -57,9 +60,17 @@ impl Rng {
         Rng([splitmix64(&mut x), splitmix64(&mut x), splitmix64(&mut x), splitmix64(&mut x)])
     }
 
-    /// The stream for one hand class in one run.
+    /// The stream for one hand class in one run (pass 1). Same as
+    /// `for_scenario(run_seed, class_id, 0)`.
     pub fn for_class(run_seed: u64, class_id: u32) -> Rng {
-        let mut x = class_id as u64;
+        Rng::for_scenario(run_seed, class_id, 0)
+    }
+
+    /// The stream for one hand class in one scenario of a run. Scenario 0 is
+    /// pass 1; each pass-2 range column gets its own nonzero number, so its
+    /// deals don't depend on which other columns ran.
+    pub fn for_scenario(run_seed: u64, class_id: u32, scenario: u32) -> Rng {
+        let mut x = (scenario as u64) << 32 | class_id as u64;
         Rng::new(run_seed ^ splitmix64(&mut x))
     }
 
@@ -136,34 +147,54 @@ impl Tally {
 /// each other. Each is a valid estimate on its own, but the standard error of
 /// a difference or blend *across* sizes needs their covariance; don't combine
 /// the per-size errors as if they were independent.
+///
+/// `nut_hits` counts the deals where hero's hand equals the board's nuts
+/// ([`nut_rank`]). The boards are uniform over the 47 cards hero doesn't
+/// hold, because random opponents remove cards evenly, so this is the spec's
+/// `nut_freq` for the hand.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct VsRandom {
     pub tallies: [Tally; SIZE_COUNT],
+    pub nut_hits: u32,
 }
 
 impl VsRandom {
+    /// Share of deals where hero made the nuts. NaN with no trials.
+    pub fn nut_freq(&self) -> f64 {
+        self.nut_hits as f64 / self.tallies[0].trials as f64
+    }
+
     /// The tally for `players` at showdown, or `None` outside 2..=6.
     pub fn at(&self, players: usize) -> Option<&Tally> {
-        self.tallies.get(players.checked_sub(2)?)
+        tally_at(&self.tallies, players)
     }
+}
+
+/// The tally for `players` in a per-size array, or `None` outside 2..=6.
+fn tally_at(tallies: &[Tally; SIZE_COUNT], players: usize) -> Option<&Tally> {
+    tallies.get(players.checked_sub(2)?)
+}
+
+/// Hero's share of the pot at showdown: 0 if any opponent's hand beats
+/// hero's, otherwise split evenly with every opponent holding the same hand.
+/// Stops at the first opponent who beats hero, so a lazy iterator skips the
+/// remaining evaluations.
+pub fn showdown_share(hero: HandRank, opponents: impl IntoIterator<Item = HandRank>) -> f64 {
+    let mut ties = 0u32;
+    for opp in opponents {
+        if opp > hero {
+            return 0.0;
+        }
+        ties += (opp == hero) as u32;
+    }
+    1.0 / (ties + 1) as f64
 }
 
 /// Hero's payout at each table size, given hero's hand and the opponents'
 /// hands in deal order. Index i is the table with i + 2 players, which
 /// faces the first i + 1 opponents.
 pub fn payouts(hero: HandRank, opponents: &[HandRank; SIZE_COUNT]) -> [f64; SIZE_COUNT] {
-    let mut out = [0.0; SIZE_COUNT];
-    let mut ties = 0u32; // opponents so far holding exactly hero's hand
-    let mut beaten = false;
-    for (i, &opp) in opponents.iter().enumerate() {
-        if opp > hero {
-            beaten = true;
-        } else if opp == hero {
-            ties += 1;
-        }
-        out[i] = if beaten { 0.0 } else { 1.0 / (ties + 1) as f64 };
-    }
-    out
+    std::array::from_fn(|i| showdown_share(hero, opponents[..=i].iter().copied()))
 }
 
 /// Monte Carlo equity of `hero` against random opponents at every table
@@ -186,8 +217,12 @@ pub fn vs_random(hero: &[Card; 5], trials: u32, rng: &mut Rng) -> Result<VsRando
     for _ in 0..trials {
         rng.deal(&mut deck, CARDS_PER_TRIAL);
         let hand_at = |at: usize| -> [Card; 5] { deck[at..at + 5].try_into().unwrap() };
-        let board = Board::new(&hand_at(SIZE_COUNT * 5));
+        let board_cards = hand_at(SIZE_COUNT * 5);
+        let board = Board::new(&board_cards);
         let hero_rank = board.best(&hero_hole);
+        if hero_rank == nut_rank(&board_cards) {
+            result.nut_hits += 1;
+        }
         let mut opp_ranks = [HandRank::WORST; SIZE_COUNT];
         for (k, rank) in opp_ranks.iter_mut().enumerate() {
             *rank = board.best(&Hole::new(&hand_at(k * 5)));
@@ -199,11 +234,133 @@ pub fn vs_random(hero: &[Card; 5], trials: u32, rng: &mut Rng) -> Result<VsRando
     Ok(result)
 }
 
+/// Pass 2 result for one hand against one range: a tally per table size,
+/// plus how many deals were tried at each size (accepted or not).
+///
+/// Unlike pass 1, each size has its own deals, so these tallies are
+/// independent of each other.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct VsRange {
+    pub tallies: [Tally; SIZE_COUNT],
+    pub attempts: [u64; SIZE_COUNT],
+}
+
+impl VsRange {
+    /// The tally for `players` at showdown, or `None` outside 2..=6.
+    pub fn at(&self, players: usize) -> Option<&Tally> {
+        tally_at(&self.tallies, players)
+    }
+}
+
+/// How pass 2 deals opponents their range hands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dealing {
+    /// Draw every opponent's hand from the range; if any card collides with
+    /// hero's or another opponent's, throw the whole deal out. Every
+    /// compatible combination of hands gets equal weight, which is what a
+    /// real deal filtered by everyone's range gives. Exact, but the share of
+    /// deals that survive collapses as players are added (under 0.1% at
+    /// 6-way even for r90), so it's only usable at small tables.
+    Exact,
+    /// Deal opponents one at a time, each redrawing only its own hand until
+    /// it fits the cards already out. Always fast, and exact against random
+    /// hands, but it ignores how later opponents' hands constrain earlier
+    /// ones. Measured against `Exact` at 4-way: within ±0.7 points for r30,
+    /// up to +2.2 points for r5. See the spec's pass-2 section.
+    Sequential,
+}
+
+/// Settings for one pass-2 range column.
+#[derive(Clone, Copy, Debug)]
+pub struct RangeRun {
+    /// Accepted deals wanted at each table size.
+    pub trials: u32,
+    /// Give up on a size after this many tries. Only matters when hero's
+    /// cards leave the range almost nothing to deal (hero holding the aces a
+    /// tight range needs); the tally's count then records how many landed.
+    pub max_attempts: u64,
+    /// Largest table simulated; bigger sizes are left empty (0 trials).
+    pub max_players: usize,
+    pub dealing: Dealing,
+}
+
+/// In `Sequential` dealing, give up on a deal when one opponent's hand can't
+/// be fitted in this many draws.
+const MAX_DRAWS_PER_OPPONENT: u32 = 10_000;
+
+/// Monte Carlo equity of `hero` against opponents who all hold hands from
+/// `range`, at each table size from 2 to `run.max_players`. Rejects repeated
+/// hero cards. The board is dealt from the cards left after the opponents'.
+///
+/// **Why each size gets its own deals.** Pass 1 reuses one deal for every
+/// size because random opponents remove cards evenly. Range opponents don't:
+/// a tight range holds extra aces, so a board dealt around five such hands
+/// has fewer aces than a heads-up board should. Sharing it would bias the
+/// small-table columns.
+pub fn vs_range(hero: &[Card; 5], range: &Range, run: &RangeRun, rng: &mut Rng) -> Result<VsRange, DuplicateCard> {
+    let hero_mask = distinct_mask(hero)?;
+    let hero_hole = Hole::new(hero);
+    let mut result = VsRange::default();
+    let mut opponents = [[Card::from_index(0); 5]; SIZE_COUNT];
+    let sizes = run.max_players.clamp(1, MAX_PLAYERS) - 1;
+    for (size, (tally, attempts)) in result.tallies.iter_mut().zip(&mut result.attempts).take(sizes).enumerate() {
+        let opponents = &mut opponents[..size + 1];
+        while tally.trials < run.trials && *attempts < run.max_attempts {
+            *attempts += 1;
+            let Some(mut dead) = deal_opponents(opponents, range, hero_mask, run.dealing, rng) else {
+                continue;
+            };
+            let mut board = [Card::from_index(0); 5];
+            for card in &mut board {
+                *card = loop {
+                    let c = Card::from_index(rng.below(52) as u8);
+                    if dead & c.bit() == 0 {
+                        break c;
+                    }
+                };
+                dead |= card.bit();
+            }
+            let board = Board::new(&board);
+            let hero_rank = board.best(&hero_hole);
+            tally.add(showdown_share(hero_rank, opponents.iter().map(|hand| board.best(&Hole::new(hand)))));
+        }
+    }
+    Ok(result)
+}
+
+/// Fills `opponents` from `range` around the `dead` cards. Returns the new
+/// dead mask, or `None` if the deal is thrown out.
+fn deal_opponents(
+    opponents: &mut [[Card; 5]],
+    range: &Range,
+    mut dead: u64,
+    dealing: Dealing,
+    rng: &mut Rng,
+) -> Option<u64> {
+    for hand in opponents.iter_mut() {
+        let mut draws = 0;
+        loop {
+            *hand = range.sample(rng);
+            let mask = mask_of(hand);
+            if mask & dead == 0 {
+                dead |= mask;
+                break;
+            }
+            draws += 1;
+            if dealing == Dealing::Exact || draws >= MAX_DRAWS_PER_OPPONENT {
+                return None;
+            }
+        }
+    }
+    Some(dead)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::card::parse_exact;
     use crate::eval::eval5;
+    use crate::test_util::{classes, id_order};
 
     fn rank(cards: &str) -> HandRank {
         eval5(&parse_exact(cards).unwrap()).unwrap()
@@ -310,6 +467,75 @@ mod tests {
                 t.equity()
             );
         }
+    }
+
+    fn run(trials: u32, max_attempts: u64, max_players: usize, dealing: Dealing) -> RangeRun {
+        RangeRun { trials, max_attempts, max_players, dealing }
+    }
+
+    /// Both dealings are exact against random hands, so against the full
+    /// range each must agree with pass 1.
+    #[test]
+    fn full_range_matches_vs_random() {
+        let order = id_order();
+        let full = Range::top(classes(), &order, 1.0);
+        let hero = parse_exact("AsAhKsKhQd").unwrap();
+        let random = vs_random(&hero, 20_000, &mut Rng::new(1)).unwrap();
+        for dealing in [Dealing::Exact, Dealing::Sequential] {
+            let ranged = vs_range(&hero, &full, &run(20_000, u64::MAX, 6, dealing), &mut Rng::new(2)).unwrap();
+            for players in TABLE_SIZES {
+                let (a, b) = (random.at(players).unwrap(), ranged.at(players).unwrap());
+                let se = (a.std_error().powi(2) + b.std_error().powi(2)).sqrt();
+                assert!((a.equity() - b.equity()).abs() < 4.0 * se, "{dealing:?} {players}-way: {} vs {}", a.equity(), b.equity());
+                assert_eq!(b.trials, 20_000);
+            }
+        }
+    }
+
+    #[test]
+    fn sizes_past_max_players_stay_empty() {
+        let order = id_order();
+        let full = Range::top(classes(), &order, 1.0);
+        let hero = parse_exact("AsAhKsKhQd").unwrap();
+        let r = vs_range(&hero, &full, &run(100, u64::MAX, 3, Dealing::Exact), &mut Rng::new(1)).unwrap();
+        assert_eq!(r.tallies.map(|t| t.trials), [100, 100, 0, 0, 0]);
+    }
+
+    /// Tighter opponents mean less equity for the same hand.
+    #[test]
+    fn tighter_range_lowers_equity() {
+        // Classes by id as a stand-in ranking. The top 10% by id is nearly
+        // all aces-pairs, so only 2- and 3-way deals fit; the cap ends the rest.
+        let order = id_order();
+        let tight = Range::top(classes(), &order, 0.10);
+        let hero = parse_exact("JsTh9s8h7d").unwrap();
+        let random = vs_random(&hero, 4_000, &mut Rng::new(1)).unwrap();
+        let ranged = vs_range(&hero, &tight, &run(4_000, 400_000, 3, Dealing::Exact), &mut Rng::new(2)).unwrap();
+        for players in [2, 3] {
+            let (a, b) = (random.at(players).unwrap(), ranged.at(players).unwrap());
+            assert!(b.equity() < a.equity(), "{players}-way: {} vs {}", b.equity(), a.equity());
+        }
+    }
+
+    #[test]
+    fn attempt_cap_stops_impossible_deals() {
+        // A range of only quad-ace hands; hero holds an ace, so no deal fits.
+        let order = id_order();
+        let aces = Range::top(classes(), &order[..1], 1.0); // AsAhAdAcKs's class
+        let hero = parse_exact("Ac2d3h4s5c").unwrap();
+        let r = vs_range(&hero, &aces, &run(100, 1_000, 6, Dealing::Exact), &mut Rng::new(1)).unwrap();
+        assert!(r.tallies.iter().all(|t| t.trials == 0));
+        assert!(r.attempts.iter().all(|&a| a == 1_000));
+    }
+
+    #[test]
+    fn nut_freq_ranks_hands_sensibly() {
+        let run = |hand| vs_random(&parse_exact(hand).unwrap(), 4_000, &mut Rng::new(5)).unwrap();
+        let (premium, trash) = (run("AsAhKsKhQd"), run("8s7h3d2c2s"));
+        assert!(premium.nut_hits <= premium.tallies[0].trials);
+        // Double-suited aces hold the nut flush far more often than trash
+        // holds anything nutted.
+        assert!(premium.nut_freq() > 2.0 * trash.nut_freq(), "{} {}", premium.nut_freq(), trash.nut_freq());
     }
 
     #[test]
