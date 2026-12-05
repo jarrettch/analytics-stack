@@ -52,3 +52,6 @@ apps/api/data/
 .agents/skills/
 .claude/skills/
 .claude/settings.local.json
+
+# PLO5 web files, copied in for local dev (hosting: see the PLO5 spec)
+apps/visualize-ev/public/poker/data/
