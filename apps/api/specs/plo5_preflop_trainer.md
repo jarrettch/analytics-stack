@@ -21,7 +21,7 @@ Learn what a good PLO5 preflop range looks like in **loose, multiway 6-max games
 ```
 packages/plo-engine/          Rust crate: evaluator, canonicalization, Monte Carlo
   └─ bin/precompute           CLI that writes the rankings dataset
-data/plo5/                    Generated dataset (committed or uploaded; see Data)
+~/plo5-data/<version>/        Generated runs and dataset, outside the repo (see Dataset schema → Hosting)
 apps/visualize-ev/app/poker/  Next.js pages (Vercel): rankings browser + drill
 ```
 
@@ -101,15 +101,16 @@ So v1 computes:
 
 This isn't proof of an error. Hands are ranked by 4-way equity against random hands, and that order needn't hold against tight ranges that block each other at a full table. Card competition happens under exact dealing too: five opponents can't all hold the same aces. What's specific to sequential dealing is that early opponents get their hands without regard to how many compatible hands remain for later ones, which shifts the weight of whole lineups. Sequential-dealing bias is the suspected cause, but only an exact or independently checked reference for the same spots can confirm it.
 
-So the pass-2 cells fall into three tiers:
+So every scenario falls into one of four tiers. `build_dataset` assigns them and records each in the dataset metadata and the web manifest:
 
-| Tier | Cells | Use |
+| Tier | Scenarios | Use |
 |---|---|---|
-| Measured | 2-way for every range; r90 and r70 at 3–5 players; r50 and r30 at 3–4; r20, r10 and r5 at 3 | Supported. Labeled approximate at 4–5 players |
+| Exact | r100 at every size; every range heads-up (with one opponent, redrawing that hand is the same as rejecting the deal); r20, r10 and r5 at 3 (exact dealing) | Supported; error is sampling noise only |
+| Approximate | r90 and r70 at 3–5 players; r50 and r30 at 3–4 | Supported, labeled approximate |
 | Unvalidated | r90 and r70 at 6 players; r50 at 5–6 | Supported, labeled **unvalidated multiway estimate** |
-| Excluded | r30 at 5–6 players | Kept in the CSV for research. The dataset loader leaves them out of supported rankings, lineup blending and drill grading. Reason: **unvalidated multiway estimates; sequential-dealing bias suspected** |
+| Excluded | r30 at 5–6 players | Kept in the research CSV. The web files leave them out, so rankings, lineup blending and drill grading can't use them. Reason: **unvalidated multiway estimates; sequential-dealing bias suspected** |
 
-**The UI must say so.** Equities against r90–r30 at 4+ players are approximate, and the unvalidated cells say so. Their `se_` covers sampling noise only, not the dealing bias, so a hand's error is larger than `se_` says. The rankings page and drill label these cells. Hands whose scores differ by less than the bias shouldn't be graded as clearly different. The seven-hand comparison doesn't certify every hand, even within the measured tier.
+**The UI must say so.** Approximate and unvalidated scenarios carry a note on the rankings page and in the drill. Their `se_` covers sampling noise only, not the dealing bias, so a hand's error is larger than `se_` says. The rankings page and drill label these cells. Hands whose scores differ by less than the bias shouldn't be graded as clearly different. The seven-hand comparison doesn't certify every hand, even within the approximate tier.
 
 A method that is exact at every size exists: deal the board first, then each opponent sequentially, and weight each deal by how many range hands each opponent could have held. It's deferred; see Open questions.
 
@@ -137,9 +138,17 @@ eq_4w_r100 … eq_6w_r100  float
 eq_2w_r90 … eq_6w_r30    equity vs the wide ranges, 2–6 way
 eq_2w_r20 … eq_3w_r5     equity vs the raising ranges, 2–3 way only (see Pass-2 scope)
 nut_freq        float    board-relative nut frequency (see Engine §4)
-features        object   suitedness (ds/ss/rainbow), nut_suit (bool), connected_count,
-                         top_rank, pair_rank, danglers, has_trips
+suit_pattern    string   cards per suit, largest first: 2111, 221, 311, 32, 41 or 5
+double_suited   bool     two suits with 2+ cards each (221, 32)
+nut_suit        bool     holds the ace of a suit it holds another card of
+connected_count int      most distinct ranks inside one five-rank straight window (A plays high and low), 1–5
+top_rank        char     highest rank
+pair_rank       char     highest rank held 2+ times, empty if none
+has_trips       bool     a rank held 3+ times
+danglers        int      cards sharing no suit, no rank and no straight window with another card
 ```
+
+Five cards in four suits always repeat a suit, so a PLO5 hand is never rainbow. "Single-suited" in the UI means not double-suited.
 
 Plus one metadata record for the whole dataset:
 
@@ -157,11 +166,26 @@ csv_sha256        string   hash of the CSV this record describes
 
 The metadata is written after its CSV. Its `csv_sha256` is how a reader knows the pair belongs together and the run finished. Pass 2 refuses a ranking file unless it lists every class exactly once, with matching hand strings and equities in [0, 1], and unless its pass-1 metadata says it was a full run whose hash matches.
 
-**Standard error is measured, not assumed.** A trial's payout is 0, 1 or a split share (1/2, 1/3, …), not a win/loss, so √(p(1−p)/n) is only an upper bound. (Payouts lie in [0, 1], so their variance is at most p(1−p); at 20k trials that bound is ~0.35 points of equity.) The simulation accumulates payout sum and sum of squares per hand per scenario, and the full dataset stores `se_<scenario>` next to each `eq_<scenario>` column. Pass 2 also stores `n_<scenario>`, the number of deals that landed. It's normally the full 20k. It falls short only when hero's cards leave the range almost nothing to deal, for example hero holding the aces a tight range needs, and the run caps attempts at 200 per wanted deal. Because pass 2 deals each table size separately, the count can differ across sizes. Pass 1 always reaches its full count. The slimmed frontend JSON may drop these columns. If it does, its metadata carries a single value labeled as a *conservative standard-error bound*, √(0.25/n) using the smallest trial count included, not a measured SE. The UI uses SE to flag hands whose scores are within error of each other.
+**Standard error is measured, not assumed.** A trial's payout is 0, 1 or a split share (1/2, 1/3, …), not a win/loss, so √(p(1−p)/n) is only an upper bound. (Payouts lie in [0, 1], so their variance is at most p(1−p); at 20k trials that bound is ~0.35 points of equity.) The simulation accumulates payout sum and sum of squares per hand per scenario, and the full dataset stores `se_<scenario>` next to each `eq_<scenario>` column. Pass 2 also stores `n_<scenario>`, the number of deals that landed. It's normally the full 20k. It falls short only when hero's cards leave the range almost nothing to deal, for example hero holding the aces a tight range needs, and the run caps attempts at 200 per wanted deal. Because pass 2 deals each table size separately, the count can differ across sizes. Pass 1 always reaches its full count. The browser files drop the per-hand `se_` and `n_` columns. For each scenario the manifest carries `se_max`, the largest measured SE of any hand, and `se_bound`, √(0.25/n) at the smallest deal count, a conservative bound rather than a measured SE.
 
-Format: Parquet or gzipped JSON (~134k rows; well under a few MB compressed). Frontend loads a slimmed JSON.
+**Near-ties.** The page bounds each hand's score SE as `w_eq × se_max + w_nut × √(p(1−p)/n)`, where p is its nut frequency and n the pass-1 deals. The sum of the two parts bounds the SE whatever their correlation. Under each hand's Top % it shows the range the hand could land in if its score moved ±2 of those SEs. A wide range means many hands are within noise of each other. This is sampling noise only: approximate and unvalidated scenarios can be off by more.
 
-**Milestone 4 writes two CSVs, pass 1 and pass 2, each with its metadata.** Joining them into the one-row-per-hand dataset, computing `features`, and producing the slimmed browser file happen in milestone 5. That's where the hosting question gets decided too (see Open questions).
+**Milestone 4 writes two CSVs, pass 1 and pass 2, each with its metadata.** `build_dataset --pass1 … --pass2 … --out DIR` joins them (milestone 5). It refuses unless both runs' metadata matches its CSV, pass 2 was cut from this pass 1, and the two share engine commit, seed, trial count and dataset version. It writes:
+
+- `dataset.csv` + `dataset.meta.json`: one row per hand, every column above (102 MB; 25 MB gzipped). The metadata lists each scenario's tier, largest SE and smallest `n`, and embeds both runs' metadata.
+- `web/`, what the page loads. Equities and nut frequency are stored as u16 in steps of 0.0001 (0.01 points, far under the sampling error).
+  - `hands.bin`: 14 bytes per hand (cards, combos, features, nut frequency). 1.9 MB; 0.6 MB gzipped.
+  - `eq_<k>w_r<pct>.bin`: one per served scenario, 269 KB each (~0.2 MB gzipped). 29 files; excluded scenarios get none.
+  - `manifest.json`, written last: format version, the tier, `se_max`, `se_bound` and SHA-256 of each file. The page checks every file's hash before using it.
+
+A first visit loads `hands.bin` and one equity file: 2.15 MB, or about 0.8 MB if the host compresses `.bin` files. Each other scenario is fetched when first chosen. The page checks every file against the manifest's SHA-256, and refuses a manifest whose `dataset_version` isn't the one the site build names.
+
+**Hosting (decided in milestone 5).**
+
+- The web files go to **Vercel Blob** under `plo5/<dataset_version>/`, uploaded by `packages/plo-engine/scripts/upload_web.sh`. A version is uploaded once and never overwritten; a fix is a new version. The site names the version and the store's URL in `apps/visualize-ev/app/poker/dataset.ts`.
+- Blob over committing the files: each version is ~10 MB of binaries that would stay in the public repo's history forever. Blob over R2: the Hobby plan's free allowance (1 GB stored, 10 GB transferred a month) blocks access when exceeded instead of billing, so it can't cost money.
+- The research CSV (`dataset.csv` + metadata, 25 MB gzipped) is attached to a GitHub Release for its dataset version.
+- Local dev reads copies in `apps/visualize-ev/public/poker/data/`, which git ignores.
 
 ## Ranking formula
 
@@ -169,7 +193,7 @@ Format: Parquet or gzipped JSON (~134k rows; well under a few MB compressed). Fr
 
 - **100bb:** weight toward equity (e.g. `w_eq 0.7 / w_nut 0.3`).
 - **200bb:** weight toward nut frequency (e.g. `w_eq 0.4 / w_nut 0.6`).
-- Weights are config, not hard-coded; tune after real use.
+- Weights are config, not hard-coded; tune after real use. The rankings page starts from these defaults for the chosen stack depth and has a slider for the nut weight (equity weight = 1 − nut weight).
 - The stack-depth toggle is a heuristic: deeper stacks reward making the nuts, so nut frequency gets more weight. It does not simulate 200bb play.
 - Percentile = cumulative combo-weighted rank of `score`.
 
@@ -213,8 +237,8 @@ Thresholds per scenario are config, defaulting to: 3-bet = top 25% of the opener
 ## Frontend (`/poker`)
 
 **Rankings browser**
-- Controls: table size (2–6-way), opponent range width (or lineup picker of VPIPs, labeled approximate), stack depth (100/200bb).
-- Searchable, sortable table; filter by feature (double-suited, nut suit, rundown, pair).
+- Controls: table size (2–6-way), opponent range width, stack depth (100/200bb). The **lineup picker** (a mix of VPIPs, blended as in Pass-2 scope and labeled approximate) is deferred to a follow-up: it needs its own design for choosing player types and labeling the blend.
+- Searchable table, sortable by score, equity or nut frequency; filter by feature (double-suited, nut suit, rundown, paired/unpaired, no danglers). Search takes any five cards in any suits, or a set of ranks (`AAK`).
 - "Top X%" slider that shows example hands at the cutoff edge.
 
 **Drill**
@@ -239,7 +263,6 @@ OBS clip analysis / hand-history reconstruction is a separate later project, not
 
 ## Open questions
 
-- Commit the dataset to the repo vs host it (Vercel static / object storage)?
 - Position thresholds: start from the defaults above, then adjust from actual table results.
 - ~~Validate pass-1 order against a public PLO5 ranking table.~~ No published PLO5 equity-vs-random table turned up (searched 2026-11-27). The PLO Mastermind spot checks (Engine §5) stand in for it.
 - Exact pass-2 dealing at every size (board first, then weighted sequential opponents). It would add the r20/r10/r5 columns at 4–6 way and remove the ≤0.7-point bias from the wide ranges. The estimated cost is 1–3 hours of compute plus a day of work. It's also the way to settle the 5–6-way result in Pass-2 scope, and to bring r30 at 5–6 players back if the bias turns out small. Weighted deals need weight-aware uncertainty: ordinary payout SE doesn't carry over, so each cell must report its effective sample size as well as an SE that accounts for the weights.
