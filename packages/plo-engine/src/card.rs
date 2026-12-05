@@ -5,7 +5,8 @@
 use std::fmt;
 use std::str::FromStr;
 
-pub(crate) const RANK_CHARS: &[u8; 13] = b"23456789TJQKA";
+/// Rank characters, deuce to ace.
+pub const RANK_CHARS: &[u8; 13] = b"23456789TJQKA";
 pub(crate) const SUIT_CHARS: &[u8; 4] = b"cdhs";
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]

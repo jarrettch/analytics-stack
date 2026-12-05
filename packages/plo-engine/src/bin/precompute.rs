@@ -21,15 +21,15 @@
 
 use plo_engine::range::{Range, Ranking};
 use plo_engine::sim::{Dealing, RangeRun, Rng, TABLE_SIZES, Tally, vs_random, vs_range};
+use plo_engine::meta::{check_run_meta, now_iso, sha256_hex, write_files};
 use plo_engine::{CLASS_COUNT, Classes};
 use rayon::prelude::*;
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 /// Commit the binary was built from (`-dirty` with uncommitted crate
 /// changes), captured by build.rs.
@@ -191,13 +191,13 @@ fn run(args: &Args) -> Result<(), String> {
     meta.insert("sampled".into(), json!(sampled));
     meta.insert("threads".into(), json!(threads));
     meta.insert("elapsed_secs".into(), json!((elapsed * 10.0).round() / 10.0));
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    meta.insert("created_at".into(), json!(iso_utc(now)));
+    meta.insert("created_at".into(), json!(now_iso()));
     meta.insert("csv_sha256".into(), json!(sha256_hex(csv.as_bytes())));
     let meta = serde_json::to_string_pretty(&Value::Object(meta)).expect("JSON values serialize") + "\n";
 
     let meta_path = args.out.with_extension("meta.json");
-    write_pair(&args.out, &csv, &meta_path, &meta)?;
+    // CSV first: the metadata, carrying its hash, marks a finished run.
+    write_files(&[(&args.out, csv.as_bytes()), (&meta_path, meta.as_bytes())])?;
     eprintln!("wrote {} and {}", args.out.display(), meta_path.display());
     Ok(())
 }
@@ -267,7 +267,7 @@ fn pass2(
     let ranking_sha = sha256_hex(text.as_bytes());
     let ranking_meta = std::fs::read_to_string(&ranking_meta_path)
         .map_err(|e| format!("reading {}: {e}", ranking_meta_path.display()))
-        .and_then(|meta| check_ranking_meta(&meta, &ranking_sha))
+        .and_then(|meta| check_run_meta(&meta, 1, &ranking_sha))
         .map_err(|e| format!("{}: {e}", ranking_meta_path.display()))?;
     let ranges: Vec<Range> =
         args.ranges.iter().map(|&pct| Range::top(classes, &order.order, pct as f64 / 100.0)).collect();
@@ -341,109 +341,4 @@ fn pass2(
     extra.insert("max_attempts_per_trial".into(), json!(MAX_ATTEMPTS_PER_TRIAL));
     extra.insert("cells_short".into(), json!(short));
     Ok((csv, extra, accepted as f64))
-}
-
-/// Writes both files to temporary names, then renames them into place: the
-/// CSV first, the metadata last. Two renames can't be one atomic step, so a
-/// crash between them can leave a new CSV beside old metadata. The metadata
-/// carries the CSV's SHA-256, so a reader detects that; metadata whose hash
-/// matches its CSV marks a complete run. Errors name the file that failed.
-fn write_pair(csv_path: &Path, csv: &str, meta_path: &Path, meta: &str) -> Result<(), String> {
-    if let Some(dir) = csv_path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir).map_err(|e| format!("creating {}: {e}", dir.display()))?;
-    }
-    let tmp = |p: &Path| p.with_extension(format!("{}.tmp", p.extension().unwrap_or_default().display()));
-    let (csv_tmp, meta_tmp) = (tmp(csv_path), tmp(meta_path));
-    for (path, contents) in [(&csv_tmp, csv), (&meta_tmp, meta)] {
-        std::fs::write(path, contents).map_err(|e| format!("writing {}: {e}", path.display()))?;
-    }
-    for (from, to) in [(&csv_tmp, csv_path), (&meta_tmp, meta_path)] {
-        std::fs::rename(from, to).map_err(|e| format!("moving {} into place: {e}", to.display()))?;
-    }
-    Ok(())
-}
-
-/// Parses a ranking file's metadata and checks its own top-level fields (not
-/// any record nested inside it): a full pass-1 run whose `csv_sha256` is
-/// `csv_sha`. Returns the parsed object to embed in pass 2's metadata.
-fn check_ranking_meta(text: &str, csv_sha: &str) -> Result<Map<String, Value>, String> {
-    let Value::Object(meta) = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))? else {
-        return Err("not a JSON object".into());
-    };
-    if meta.get("pass") != Some(&json!(1)) {
-        return Err(format!("pass is {}, need a pass-1 run", meta.get("pass").unwrap_or(&Value::Null)));
-    }
-    if meta.get("sampled") != Some(&json!(false)) {
-        return Err("not a full pass-1 run (sampled isn't false)".into());
-    }
-    if meta.get("csv_sha256").and_then(Value::as_str) != Some(csv_sha) {
-        return Err("csv_sha256 is missing or doesn't match the ranking CSV".into());
-    }
-    Ok(meta)
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// `2026-11-27T21:30:00Z` from Unix seconds (Howard Hinnant's days-to-civil).
-fn iso_utc(unix: u64) -> String {
-    let (days, secs) = ((unix / 86_400) as i64, unix % 86_400);
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + (month <= 2) as i64;
-    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", secs / 3600, secs / 60 % 60, secs % 60)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const SHA: &str = "ab12";
-
-    #[test]
-    fn ranking_meta_accepts_a_full_pass_1_in_any_layout() {
-        let pretty = format!("{{\n  \"pass\": 1,\n  \"sampled\": false,\n  \"csv_sha256\": \"{SHA}\"\n}}\n");
-        let compact = format!(r#"{{"pass":1,"sampled":false,"csv_sha256":"{SHA}"}}"#);
-        assert!(check_ranking_meta(&pretty, SHA).is_ok());
-        assert!(check_ranking_meta(&compact, SHA).is_ok());
-    }
-
-    /// Pass-2 metadata embeds its pass-1 parent, whose fields would match a
-    /// text search. Only the top level counts.
-    #[test]
-    fn ranking_meta_ignores_nested_records() {
-        let pass2 = format!(
-            r#"{{"pass":2,"sampled":false,"csv_sha256":"other","ranking_meta":{{"pass":1,"sampled":false,"csv_sha256":"{SHA}"}}}}"#
-        );
-        assert!(check_ranking_meta(&pass2, SHA).is_err());
-    }
-
-    #[test]
-    fn ranking_meta_rejects_bad_records() {
-        for bad in [
-            "not json".to_string(),
-            "[1, 2]".to_string(),
-            format!(r#"{{"pass":1,"sampled":true,"csv_sha256":"{SHA}"}}"#),
-            format!(r#"{{"pass":1,"csv_sha256":"{SHA}"}}"#),
-            r#"{"pass":1,"sampled":false,"csv_sha256":"different"}"#.to_string(),
-            r#"{"pass":1,"sampled":false}"#.to_string(),
-            format!(r#"{{"pass":"1","sampled":false,"csv_sha256":"{SHA}"}}"#),
-        ] {
-            assert!(check_ranking_meta(&bad, SHA).is_err(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn iso_utc_matches_known_dates() {
-        assert_eq!(iso_utc(0), "1970-01-01T00:00:00Z");
-        assert_eq!(iso_utc(951_782_400), "2000-02-29T00:00:00Z");
-        assert_eq!(iso_utc(1_795_825_830), "2026-11-28T00:30:30Z");
-    }
 }

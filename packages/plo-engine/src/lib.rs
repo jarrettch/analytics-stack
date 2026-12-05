@@ -4,6 +4,8 @@
 pub mod canon;
 pub mod card;
 pub mod eval;
+pub mod features;
+pub mod meta;
 pub mod nuts;
 pub mod plo;
 pub mod range;
@@ -14,6 +16,7 @@ pub use card::{
     Card, DuplicateCard, ParseCardError, distinct_mask, mask_of, parse_cards, parse_exact,
 };
 pub use eval::{Category, HandRank, eval5};
+pub use features::Features;
 pub use nuts::nut_rank;
 pub use plo::{Board, Hole, best_hand};
 
