@@ -5,8 +5,8 @@
 /** The dataset this build of the site reads. */
 export const PLO5_DATASET_VERSION = "2026.11.27";
 
-/** Public base URL of the Blob store (no trailing slash); empty until created. */
-const BLOB_BASE = "";
+/** Public base URL of the Blob store (no trailing slash). */
+const BLOB_BASE = "https://06qgxhjzhz9knvko.public.blob.vercel-storage.com";
 
 /**
  * Base URL of manifest.json, hands.bin and eq_*.bin. NEXT_PUBLIC_PLO5_DATA_URL
