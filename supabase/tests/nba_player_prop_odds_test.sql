@@ -1,5 +1,5 @@
--- Run after the NBA props migration against a disposable PostgreSQL database.
--- All fixture observations are rolled back, including the append-only table.
+-- Run after the NBA props migrations through 20261212000000_collapse_player_prop_repeats.sql
+-- against a disposable PostgreSQL database. All fixture observations are rolled back.
 begin;
 
 do $$
@@ -33,9 +33,35 @@ begin
     assert public.append_nba_player_prop_odds(jsonb_build_array(
         observation || '{"american_odds": -120}'::jsonb)) = 1,
         'a changed price in a replay must survive';
+    -- The selection's latest run is now -120. A later sweep confirming it
+    -- extends that run instead of adding a row.
     assert public.append_nba_player_prop_odds(jsonb_build_array(
-        observation || '{"collection_id": "test-next-sweep"}'::jsonb)) = 1,
-        'unchanged prices in a new sweep must survive';
+        observation || '{"collection_id": "test-next-sweep", "american_odds": -120,
+                         "captured_at": "2026-10-24T16:03:00Z",
+                         "provider_timestamp": "2026-10-24T16:02:50Z"}'::jsonb)) = 0,
+        'an unchanged price in a new sweep must extend the run, not add a row';
+    assert (select (last_provider_timestamp, last_captured_at)
+                   = ('2026-10-24T16:02:50Z'::timestamptz, '2026-10-24T16:03:00Z'::timestamptz)
+            from public.nba_player_prop_odds
+            where selection_id = 'test-points-over' and american_odds = -120),
+        'the extended run must carry the latest confirmation times';
+    assert public.append_nba_player_prop_odds(jsonb_build_array(
+        observation || '{"collection_id": "test-late-replay", "american_odds": -130}'::jsonb)) = 0,
+        'an observation older than the recorded run is a replay and must be skipped';
+    -- Back to -115 later: a new run, so -115 → -120 → -115 keeps all three.
+    assert public.append_nba_player_prop_odds(jsonb_build_array(
+        observation || '{"collection_id": "test-revert-sweep",
+                         "captured_at": "2026-10-24T16:33:00Z",
+                         "provider_timestamp": "2026-10-24T16:32:50Z"}'::jsonb)) = 1,
+        'a price returning to an earlier value must start a new run';
+    assert (select count(*) from public.nba_player_prop_odds where selection_id = 'test-points-over') = 3,
+        'each change is one row';
+    -- Any state change starts a run, not just price: here the stale flag.
+    assert public.append_nba_player_prop_odds(jsonb_build_array(
+        observation || '{"collection_id": "test-stale-sweep", "is_stale_pregame_price": true,
+                         "captured_at": "2026-10-24T17:03:00Z",
+                         "provider_timestamp": "2026-10-24T17:02:50Z"}'::jsonb)) = 1,
+        'a provider state change at the same price must start a new run';
 
     -- combo_check: required and constrained on combos, forbidden on singles.
     assert public.append_nba_player_prop_odds(jsonb_build_array(
@@ -118,6 +144,26 @@ begin
     exception when raise_exception then
         if sqlerrm <> 'nba_player_prop_odds is append-only' then raise; end if;
     end;
+    update public.nba_player_prop_odds
+    set last_provider_timestamp = '2026-10-24T18:00:00Z', last_captured_at = '2026-10-24T18:00:10Z'
+    where collection_id = 'test-stale-sweep';
+    begin
+        update public.nba_player_prop_odds
+        set last_provider_timestamp = '2026-10-24T17:30:00Z', last_captured_at = '2026-10-24T17:30:10Z'
+        where collection_id = 'test-stale-sweep';
+        raise exception 'moving a run''s last-seen time backwards unexpectedly succeeded';
+    exception when raise_exception then
+        if sqlerrm <> 'nba_player_prop_odds is append-only' then raise; end if;
+    end;
+    begin
+        update public.nba_player_prop_odds
+        set american_odds = 100, last_provider_timestamp = '2026-10-24T19:00:00Z',
+            last_captured_at = '2026-10-24T19:00:10Z'
+        where collection_id = 'test-stale-sweep';
+        raise exception 'changing a price alongside last-seen times unexpectedly succeeded';
+    exception when raise_exception then
+        if sqlerrm <> 'nba_player_prop_odds is append-only' then raise; end if;
+    end;
     begin
         delete from public.nba_player_prop_odds where collection_id = 'test-sweep';
         raise exception 'delete unexpectedly succeeded';
@@ -139,6 +185,18 @@ begin
         'authenticated clients must not execute the insert function';
     assert has_function_privilege('service_role', 'public.append_nba_player_prop_odds(jsonb)', 'execute'),
         'the service role must be able to append observations';
+    assert (select relrowsecurity from pg_class where oid = 'public.nba_player_prop_latest'::regclass),
+        'row level security must be enabled on the latest-run table';
+    assert not has_table_privilege('anon', 'public.nba_player_prop_latest', 'select'),
+        'anonymous callers must not read the latest-run table';
+    assert has_function_privilege('service_role',
+               'public.nba_player_prop_state(public.nba_player_prop_odds)', 'execute'),
+        'the append runs as its caller, so service_role must execute the state function';
+    assert has_table_privilege('service_role', 'public.nba_player_prop_latest', 'select, insert, update, delete'),
+        'the append runs as its caller, so service_role must read and write the latest-run table';
+    assert not has_function_privilege('anon',
+               'public.nba_player_prop_state(public.nba_player_prop_odds)', 'execute'),
+        'anonymous callers must not execute the state function';
 end;
 $$;
 

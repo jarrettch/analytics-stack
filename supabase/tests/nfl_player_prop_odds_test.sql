@@ -1,5 +1,5 @@
--- Run after the NFL props migration against a disposable PostgreSQL database.
--- All fixture observations are rolled back, including the append-only table.
+-- Run after the NFL props migrations through 20261212000000_collapse_player_prop_repeats.sql
+-- against a disposable PostgreSQL database. All fixture observations are rolled back.
 begin;
 
 do $$
@@ -27,9 +27,21 @@ begin
     assert public.append_nfl_player_prop_odds(jsonb_build_array(
         observation || '{"american_odds": 550}'::jsonb)) = 1,
         'a changed price in a replay must survive';
+    -- Scorer rows have null line and side; the repeat check must still match.
     assert public.append_nfl_player_prop_odds(jsonb_build_array(
-        observation || '{"collection_id": "test-next-sweep"}'::jsonb)) = 1,
-        'unchanged prices in a new sweep must survive';
+        observation || '{"collection_id": "test-next-sweep", "american_odds": 550,
+                         "captured_at": "2026-09-20T16:30:00Z",
+                         "provider_timestamp": "2026-09-20T16:29:00Z"}'::jsonb)) = 0,
+        'an unchanged price in a new sweep must extend the run, not add a row';
+    assert (select last_provider_timestamp = '2026-09-20T16:29:00Z'::timestamptz
+            from public.nfl_player_prop_odds
+            where selection_id = 'test-defense' and american_odds = 550),
+        'the extended run must carry the latest confirmation time';
+    assert public.append_nfl_player_prop_odds(jsonb_build_array(
+        observation || '{"collection_id": "test-revert-sweep",
+                         "captured_at": "2026-09-20T16:45:00Z",
+                         "provider_timestamp": "2026-09-20T16:44:00Z"}'::jsonb)) = 1,
+        'a price returning to an earlier value must start a new run';
 
     select count(*) into rows_before from public.nfl_player_prop_odds;
     begin
@@ -68,6 +80,14 @@ begin
         if sqlerrm <> 'nfl_player_prop_odds is append-only' then raise; end if;
     end;
     begin
+        update public.nfl_player_prop_odds
+        set last_provider_timestamp = '2026-09-20T16:00:00Z', last_captured_at = '2026-09-20T16:00:30Z'
+        where collection_id = 'test-next-sweep' or (selection_id = 'test-defense' and american_odds = 550);
+        raise exception 'moving a run''s last-seen time backwards unexpectedly succeeded';
+    exception when raise_exception then
+        if sqlerrm <> 'nfl_player_prop_odds is append-only' then raise; end if;
+    end;
+    begin
         delete from public.nfl_player_prop_odds where collection_id = 'test-sweep';
         raise exception 'delete unexpectedly succeeded';
     exception when raise_exception then
@@ -88,6 +108,18 @@ begin
         'authenticated clients must not execute the insert function';
     assert has_function_privilege('service_role', 'public.append_nfl_player_prop_odds(jsonb)', 'execute'),
         'the service role must be able to append observations';
+    assert (select relrowsecurity from pg_class where oid = 'public.nfl_player_prop_latest'::regclass),
+        'row level security must be enabled on the latest-run table';
+    assert not has_table_privilege('anon', 'public.nfl_player_prop_latest', 'select'),
+        'anonymous callers must not read the latest-run table';
+    assert has_function_privilege('service_role',
+               'public.nfl_player_prop_state(public.nfl_player_prop_odds)', 'execute'),
+        'the append runs as its caller, so service_role must execute the state function';
+    assert has_table_privilege('service_role', 'public.nfl_player_prop_latest', 'select, insert, update, delete'),
+        'the append runs as its caller, so service_role must read and write the latest-run table';
+    assert not has_function_privilege('anon',
+               'public.nfl_player_prop_state(public.nfl_player_prop_odds)', 'execute'),
+        'anonymous callers must not execute the state function';
 end;
 $$;
 

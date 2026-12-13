@@ -5,7 +5,8 @@ deploying the API. The migration creates the append-only table and the atomic
 `append_nfl_player_prop_odds` function. It does not backfill observations.
 `20261025010000_revoke_nfl_props_append_from_clients.sql` then removes the
 function from `anon` and `authenticated`, which Supabase's default privileges
-had granted.
+had granted. `20261212000000_collapse_player_prop_repeats.sql` stores one row
+per run of unchanged state; see `NBA_PROPS.md`.
 
 The API server needs `SHARP_API_KEY`, `SUPABASE_URL`, the service-role
 `SUPABASE_KEY`, and `CRON_SECRET`. `SHARPAPI_KEY` is also accepted for the provider

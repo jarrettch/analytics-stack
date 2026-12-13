@@ -21,7 +21,10 @@ the 2026-27 season started 2026-10-20. Display is out of scope.
   workflow checks with `jq`.
 - The append-only table pattern: both triggers, an atomic `append_*` RPC that
   returns a scalar count, and a unique key on
-  `(collection_id, bookmaker_id, selection_id, american_odds)`.
+  `(collection_id, bookmaker_id, selection_id, american_odds)`. Since
+  2026-12-12 the key is gone: the append stores one row per run of unchanged
+  state and extends `last_provider_timestamp` on a repeat
+  (`20261212000000_collapse_player_prop_repeats.sql`).
 - The close rule: latest `provider_timestamp` before `starts_at`, active and
   non-stale rows only. The free tier's 60-second delay applies.
 - `matchup_key` is `f"{away_tri}@{home_tri}"` (`nba.py:755`).
@@ -341,6 +344,9 @@ v1 adds two checks:
    - `combo_check` is null (single-stat) or `passed`. `unchecked` rows are
      counted in a separate column, and `failed` rows never count.
    - `starts_at − interval '90 minutes' <= provider_timestamp < starts_at`
+     (since 2026-12-12: the run was first seen before tip and
+     `coalesce(last_provider_timestamp, provider_timestamp)` is inside the
+     window)
 
    The report lists, per game, which book × market cells have no qualifying
    row, so partial coverage shows up instead of being averaged away. It

@@ -1,5 +1,5 @@
--- Run after the NBA props table and close coverage migrations against a
--- disposable PostgreSQL database. All fixture observations are rolled back.
+-- Run after the NBA props migrations through 20261212000000_collapse_player_prop_repeats.sql
+-- against a disposable PostgreSQL database. All fixture observations are rolled back.
 begin;
 
 do $$
@@ -48,6 +48,26 @@ begin
                    "combo_check": "unchecked"}'::jsonb
     ));
 
+    -- Runs: one first seen before the window and still confirmed inside it,
+    -- one seen only before the window.
+    perform public.append_nba_player_prop_odds(jsonb_build_array(
+        observation || '{"collection_id": "coverage-early", "selection_id": "reb-long-run",
+                         "market_type": "player_rebounds", "stat_category": "rebounds",
+                         "provider_timestamp": "2026-10-24T21:00:00Z"}'::jsonb,
+        observation || '{"collection_id": "coverage-early", "selection_id": "reb-early-only",
+                         "selection_name": "Early Only",
+                         "market_type": "player_rebounds", "stat_category": "rebounds",
+                         "provider_timestamp": "2026-10-24T21:00:00Z"}'::jsonb));
+    assert public.append_nba_player_prop_odds(jsonb_build_array(
+        observation || '{"collection_id": "coverage-late", "selection_id": "reb-long-run",
+                         "market_type": "player_rebounds", "stat_category": "rebounds",
+                         "provider_timestamp": "2026-10-24T22:15:00Z"}'::jsonb)) = 0,
+        'the later confirmation extends the run';
+    select * into cell from public.nba_player_prop_close_coverage('2026-10-24')
+    where bookmaker_id = 'draftkings' and market_type = 'player_rebounds';
+    assert (cell.usable_rows, cell.usable_players) = (1, 1),
+        format('a run confirmed inside the window counts, one seen only before it does not; got %s', cell);
+
     select * into cell from public.nba_player_prop_close_coverage('2026-10-24')
     where bookmaker_id = 'draftkings' and market_type = 'player_points';
     assert cell.usable_rows = 4, format('usable rows: in-window, active, fresh; got %s', cell.usable_rows);
@@ -64,7 +84,7 @@ begin
     assert (cell.usable_rows, cell.usable_players, cell.unchecked_rows) = (0, 0, 1),
         'an unchecked-only cell comes back with no usable rows';
 
-    assert (select count(*) from public.nba_player_prop_close_coverage('2026-10-24')) = 4,
+    assert (select count(*) from public.nba_player_prop_close_coverage('2026-10-24')) = 5,
         'one row per matchup, book and market with a row in the window';
     assert (select usable_rows from public.nba_player_prop_close_coverage('2026-10-24')
             where bookmaker_id = 'fanduel') = 1, 'books are counted apart';
