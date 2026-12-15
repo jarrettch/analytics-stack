@@ -12,6 +12,20 @@ Apply these in Supabase before deploying the API:
   access to the NFL append function.
 - `20261025020000_create_nba_player_prop_close_coverage.sql`: the daily
   coverage query.
+- `20261212000000_collapse_player_prop_repeats.sql` (NBA and NFL): one row
+  per run of unchanged state instead of one per sweep, with
+  `last_provider_timestamp` and `last_captured_at` for the latest
+  confirmation. The migration itself rewrites no history. Collapse existing
+  repeats and give the space back from psql over the session pooler, outside
+  the props ticks; the call commits per game date and resumes if interrupted:
+  ```sql
+  set statement_timeout = 0;
+  call ops.collapse_player_prop_repeats();
+  vacuum full public.nfl_player_prop_odds;
+  vacuum full public.nba_player_prop_odds;
+  ```
+  Don't collapse in one statement from the SQL editor: over the full table
+  it starved the free instance until a restart (2026-12-12).
 
 None of them backfill observations. The API server needs the same
 credentials as NFL props: `SHARP_API_KEY`, `SUPABASE_URL`, the service-role
