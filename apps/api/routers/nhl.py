@@ -546,7 +546,7 @@ async def get_team_summary_map() -> dict:
         return {}
 
 
-async def get_scoreboard_data(target_date: date | None = None) -> dict:
+async def get_scoreboard_data(target_date: date | None = None, *, raise_on_error: bool = False) -> dict:
     """Fetches NHL slate from api-web.nhle.com. Defaults to today's slate."""
     try:
         client = get_http_client()
@@ -556,18 +556,27 @@ async def get_scoreboard_data(target_date: date | None = None) -> dict:
         return r.json()
     except Exception as e:
         logger.error(f"NHL scoreboard fetch error: {e}", exc_info=True)
+        if raise_on_error:
+            raise
         return {}
 
 
 async def get_next_nhl_scoreboard(start_date: date, lookahead_days: int = NHL_LOOKAHEAD_DAYS) -> tuple[dict, date]:
     """Return today's NHL scoreboard if populated, otherwise the next slate with games."""
+    any_failed = False
     for offset in range(0, lookahead_days + 1):
         target = start_date + timedelta(days=offset)
-        sb = await get_scoreboard_data(None if offset == 0 else target)
+        try:
+            sb = await get_scoreboard_data(None if offset == 0 else target, raise_on_error=True)
+        except Exception:
+            any_failed = True
+            continue
         games = [g for g in sb.get("games", []) if g.get("gameType") in (2, 3)]
         if games:
             logger.info(f"NHL lookahead selected {target.isoformat()} with {len(games)} games")
             return sb, target
+    if any_failed:
+        raise RuntimeError(f"NHL scoreboard unavailable from {start_date}")
     return {}, start_date
 
 
@@ -675,11 +684,14 @@ async def get_todays_games():
             coros.append(asyncio.to_thread(load_persisted_odds, table_name="nhl_odds"))
             fetch_keys.append("odds")
 
+        scoreboard_failed = False
         if coros:
             results = await asyncio.gather(*coros, return_exceptions=True)
             for key, result in zip(fetch_keys, results):
                 if isinstance(result, Exception):
                     logger.warning(f"Failed to fetch NHL {key}: {result}, using cached data")
+                    if key == "scoreboard":
+                        scoreboard_failed = True
                 else:
                     if key == "scoreboard" and isinstance(result, tuple):
                         scoreboard_data, selected_date = result
@@ -688,7 +700,13 @@ async def get_todays_games():
                     else:
                         cache.set(key, result)
 
-        sb = cache.get("scoreboard") or cache.get_stale("scoreboard") or {}
+        sb = cache.get("scoreboard")
+        if sb is None:
+            sb = cache.get_stale("scoreboard")
+        if scoreboard_failed and sb is None:
+            logger.error("No NHL scoreboard available")
+            return cache.get_stale("assembled") or []
+        sb = sb or {}
         standings_map = cache.get("standings") or cache.get_stale("standings") or {}
         summary_map = cache.get("team_summary") or cache.get_stale("team_summary") or {}
         odds_map = cache.get("odds") or cache.get_stale("odds") or {}

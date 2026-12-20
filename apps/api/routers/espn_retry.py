@@ -21,8 +21,9 @@ RETRY_STATUSES = frozenset({403, 429, 500, 502, 503, 504})
 # Seconds before each retry. Short enough for the props guard window.
 RETRY_DELAYS = (2.0, 6.0)
 # A read timeout is left alone: three 15-second waits would overrun the props
-# guard window, and the 403s arrive immediately.
-RETRY_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout)
+# guard window, and the 403s arrive immediately. RemoteProtocolError covers a
+# stale pooled keep-alive connection closing mid-response; safe on GET.
+RETRY_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError)
 _DIAGNOSTIC_HEADERS = ("server", "via", "x-cache", "retry-after", "cf-ray", "x-amz-cf-id", "akamai-grn")
 
 

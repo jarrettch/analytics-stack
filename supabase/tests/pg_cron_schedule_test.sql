@@ -38,6 +38,10 @@ begin
         select from cron.job
         where active and jobname = 'render-keepalive' and command like '%ops.ping_render(%'
     ), 'render-keepalive job is installed and active';
+    assert exists (
+        select from cron.job
+        where active and jobname = 'prune-cron-job-run-details' and command like '%cron.job_run_details%'
+    ), 'prune-cron-job-run-details job is installed and active';
 
     queued := (select count(*) from net.http_request_queue);
     assert ops.ping_render(array[-1]) is null,
@@ -48,8 +52,8 @@ begin
     request_id := ops.ping_render();
     select * into request from net.http_request_queue where id = request_id;
     assert request.method = 'GET', 'keepalive is a GET';
-    assert request.url = 'https://analytics-stack.onrender.com/health',
-        'keepalive targets Render /health';
+    assert request.url like 'https://%/health',
+        'keepalive targets Vault api_url /health';
     assert request.headers ->> 'User-Agent' is not null, 'keepalive sends a User-Agent';
     assert request.timeout_milliseconds = 30000, 'keepalive timeout covers cold wake';
 
@@ -57,6 +61,14 @@ begin
         'anon cannot call render keepalive';
     assert not has_function_privilege('authenticated', 'ops.ping_render(integer[])', 'execute'),
         'authenticated cannot call render keepalive';
+
+    delete from vault.secrets where name = 'api_url';
+    begin
+        perform ops.ping_render();
+        assert false, 'a missing api_url secret must raise';
+    exception when raise_exception then
+        assert sqlerrm like '%api_url is missing%', sqlerrm;
+    end;
 
     queued := (select count(*) from net.http_request_queue);
     assert ops.dispatch_workflow('fetch-ufc-odds.yml', array[-1]) is null,

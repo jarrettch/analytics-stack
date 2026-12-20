@@ -759,7 +759,7 @@ async def get_todays_games():
         keys  = []
 
         if cached_schedule is None:
-            tasks.append(get_schedule(date_str))
+            tasks.append(get_schedule(date_str, raise_on_error=True))
             keys.append("schedule")
         if not cached_standings:
             tasks.append(get_standings_map())
@@ -772,6 +772,7 @@ async def get_todays_games():
             keys.append("odds")
 
         odds_load_failed = False
+        schedule_failed = False
         if tasks:
             results = await asyncio.gather(*tasks, return_exceptions=True)
             for key, result in zip(keys, results):
@@ -779,13 +780,21 @@ async def get_todays_games():
                     logger.warning(f"Failed to fetch {key}: {result}")
                     if key == "odds":
                         odds_load_failed = True
+                    elif key == "schedule":
+                        schedule_failed = True
                 else:
                     cache.set(key, result)
 
         if odds_load_failed:
             raise HTTPException(status_code=503, detail="MLB odds feed unavailable")
 
-        schedule  = cache.get("schedule")  or cache.get_stale("schedule")  or []
+        schedule = cache.get("schedule")
+        if schedule is None:
+            schedule = cache.get_stale("schedule")
+        if schedule_failed and schedule is None:
+            logger.error("No MLB schedule available")
+            return cache.get_stale("assembled") or []
+        schedule  = schedule or []
         standings = cache.get("standings") or cache.get_stale("standings") or {}
         stats     = cache.get("stats")     or cache.get_stale("stats")     or {}
         odds_map  = cache.get("odds")      or cache.get_stale("odds")      or {}

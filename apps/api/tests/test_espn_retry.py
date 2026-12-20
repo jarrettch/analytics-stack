@@ -12,7 +12,7 @@ from datetime import date
 import httpx
 import pytest
 
-from routers import espn_feeds, ncaaf, nfl, utils
+from routers import espn_feeds, mlb, ncaaf, nfl, nhl, utils
 from routers import nba_player_props as props
 
 SCOREBOARD = {"events": []}
@@ -220,3 +220,120 @@ def test_props_prefetch_fails_before_sharpapi_when_adjacent_day_403s(monkeypatch
     assert not result["schedule_ok"]
     assert result["markets_requested"] == 0
     sharp.assert_not_called()
+
+
+def test_connect_error_on_last_attempt_raises_to_caller(monkeypatch):
+    network = Network(
+        httpx.ConnectError("reset 1"),
+        httpx.ConnectError("reset 2"),
+        httpx.ConnectError("reset 3"),
+    ).install(monkeypatch)
+    with pytest.raises(httpx.ConnectError, match="reset 3"):
+        asyncio.run(utils.get_http_client().get(espn_feeds.SCOREBOARD_URL.format(sport="nba")))
+    assert len(network.requests) == 3
+
+    network = Network(
+        httpx.ConnectError("sync 1"),
+        httpx.ConnectError("sync 2"),
+        httpx.ConnectError("sync 3"),
+    ).install(monkeypatch)
+    with pytest.raises(httpx.ConnectError, match="sync 3"):
+        espn_feeds._get(espn_feeds.SCOREBOARD_URL.format(sport="nba"))
+    assert len(network.requests) == 3
+
+
+def test_remote_protocol_error_is_retried(monkeypatch):
+    network = Network(httpx.RemoteProtocolError("stale keepalive"), 200).install(monkeypatch)
+    payload, ok = asyncio.run(props._scoreboard_for_date_with_status(date(2026, 12, 19)))
+    assert ok and payload == SCOREBOARD
+    assert len(network.requests) == 2
+
+
+def test_refused_response_is_closed_before_retry(monkeypatch):
+    closed = []
+
+    class TrackingStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"{}"
+
+        async def aclose(self):
+            closed.append(True)
+
+    calls = 0
+
+    async def handle_async(_transport, request):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(403, stream=TrackingStream(), request=request)
+        return httpx.Response(200, json=SCOREBOARD, request=request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle_async)
+    payload, ok = asyncio.run(props._scoreboard_for_date_with_status(date(2026, 12, 19)))
+    assert ok and payload == SCOREBOARD
+    assert closed == [True]
+
+
+def test_nfl_failed_scoreboard_preserves_stale_and_does_not_cache_empty(monkeypatch):
+    async def failing_scoreboard(_target):
+        return {}, False
+
+    monkeypatch.setattr(nfl, "_scoreboard_for_date_with_status", failing_scoreboard)
+    nfl.cache.set("assembled", [{"gameId": "stale-nfl"}])
+    nfl.cache.invalidate("assembled")
+
+    assert asyncio.run(nfl.get_todays_games()) == [{"gameId": "stale-nfl"}]
+    # Failed fetch must not cache [] over the stale slate.
+    assert nfl.cache.get("assembled") is None
+
+    # Legitimately empty off-season responses do cache [].
+    async def empty_scoreboard(_target):
+        return {"events": []}, True
+
+    monkeypatch.setattr(nfl, "_scoreboard_for_date_with_status", empty_scoreboard)
+    assert asyncio.run(nfl.get_todays_games()) == []
+    assert nfl.cache.get("assembled") == []
+
+
+def test_nhl_failed_scoreboard_preserves_stale_and_does_not_cache_empty(monkeypatch):
+    async def failing_scoreboard(_target, *, raise_on_error=False):
+        if raise_on_error:
+            raise RuntimeError("nhl down")
+        return {}
+
+    async def ok_dict():
+        return {"TOR": {}}
+
+    monkeypatch.setattr(nhl, "get_scoreboard_data", failing_scoreboard)
+    monkeypatch.setattr(nhl, "get_standings_map", ok_dict)
+    monkeypatch.setattr(nhl, "get_team_summary_map", ok_dict)
+    monkeypatch.setattr(nhl, "load_persisted_odds", lambda **_kw: {})
+    nhl.cache._entries["scoreboard"]["data"] = None
+    nhl.cache.invalidate("scoreboard")
+    nhl.cache.set("assembled", [{"gameId": "stale-nhl"}])
+    nhl.cache.invalidate("assembled")
+
+    assert asyncio.run(nhl.get_todays_games()) == [{"gameId": "stale-nhl"}]
+    assert nhl.cache.get("assembled") is None
+
+
+def test_mlb_failed_schedule_preserves_stale_and_does_not_cache_empty(monkeypatch):
+    async def failing_schedule(_date_str, *, raise_on_error=False):
+        if raise_on_error:
+            raise RuntimeError("mlb down")
+        return []
+
+    async def ok_dict():
+        return {"LAD": {}}
+
+    monkeypatch.setattr(mlb, "get_schedule", failing_schedule)
+    monkeypatch.setattr(mlb, "get_standings_map", ok_dict)
+    monkeypatch.setattr(mlb, "get_stats_map", ok_dict)
+    monkeypatch.setattr(mlb, "load_persisted_odds", lambda **_kw: {})
+    mlb.cache._entries["schedule"]["data"] = None
+    mlb.cache.invalidate("schedule")
+    mlb.cache.set("assembled", [{"gameId": "stale-mlb"}])
+    mlb.cache.invalidate("assembled")
+
+    assert asyncio.run(mlb.get_todays_games()) == [{"gameId": "stale-mlb"}]
+    assert mlb.cache.get("assembled") is None

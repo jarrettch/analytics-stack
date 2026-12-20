@@ -182,11 +182,17 @@ async def _scoreboard_for_week(anchor_event: dict) -> dict:
 
 
 async def _next_scoreboard(start_date: date) -> tuple[dict, date]:
+    any_failed = False
     for offset in range(NFL_LOOKAHEAD_DAYS + 1):
         target = start_date + timedelta(days=offset)
-        scoreboard = await _scoreboard_for_date(target)
+        scoreboard, ok = await _scoreboard_for_date_with_status(target)
+        if not ok:
+            any_failed = True
+            continue
         if scoreboard.get("events"):
             return scoreboard, target
+    if any_failed:
+        raise RuntimeError(f"NFL scoreboard unavailable from {start_date}")
     return {}, start_date
 
 

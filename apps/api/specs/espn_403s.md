@@ -126,29 +126,34 @@ Additional fixes included on `fix/espn-retry`:
 - **Gzip retry fix and header logging (`espn_retry.py`).** `site.api.espn.com`
   returns `content-encoding: gzip`. Rebuilding `httpx.Response` with the
   decompressed bytes and original headers caused `httpx.DecodingError` on every
-  retry; retries now read/close and return the response directly, and log CDN
-  headers (`server`, `via`, `x-cache`, `retry-after`, `cf-ray`, `x-amz-cf-id`,
-  `akamai-grn`) when retrying.
+  retry; retries now read/close and return the response directly, retry
+  `RemoteProtocolError` on stale keep-alive connections, and log CDN headers
+  (`server`, `via`, `x-cache`, `retry-after`, `cf-ray`, `x-amz-cf-id`,
+  `akamai-grn`) when retrying. Worst-case retry latency is ~53s on three
+  connect timeouts, or ~70s across NFL's sequential 8-day lookahead during a
+  full 403 burst (well within the 480s sweep timeout).
 - **Cache fixes across routers.** Switched empty-capable cache checks to
-  `is None` / `is not None`, added `Cache.invalidate()`, cached NFL standings,
-  restored `scoreboard` TTL back to 60s when live games end, and serialized
-  NFL's 8-day collection lookahead so it doesn't fire 8 simultaneous ESPN
-  requests.
+  `is None` / `is not None`, raised on failed NFL/NHL/MLB scoreboard fetches so
+  outages preserve stale data instead of caching `[]`, added
+  `Cache.invalidate()`, cached NFL standings, restored `scoreboard` TTL back to
+  60s when live games end, and serialized NFL's 8-day collection lookahead so
+  it doesn't fire 8 simultaneous ESPN requests.
 - **Props schedule prefetch (`nba_player_props.py`, `nfl_player_props.py`).**
   Warm the `(-1, 0, 1)` schedule dates for selected games before calling
   SharpAPI so an ESPN outage fails up front instead of discarding a completed
   sweep.
 - **Render keepalive via `pg_cron` (`supabase/migrations/20261219000000_keep_render_warm_with_pg_cron.sql`).**
-  Ping `/health` every 10 minutes during 08:00-22:50 ET (~480 hours/month vs
-  Render's 750 free hours/month cap) to avoid cold wakes during afternoon peak.
-  `Wake Render` in `fetch-player-props.yml` also logs response headers on
-  failure so any remaining 429/503s show whether Cloudflare or Render rejected
-  them.
+  Read `api_url` from Vault and ping `/health` every 10 minutes during
+  08:00-22:50 ET (restricted to UTC hours `0..3,12..23`, ~485 hours/month vs
+  Render's 750 free hours/month cap) plus a daily `cron.job_run_details` 7-day
+  prune job. `Wake Render` in `fetch-player-props.yml` also logs response
+  headers on failure so any remaining 429/503s show whether Cloudflare or
+  Render rejected them.
 
 ## Open
 
-- Apply `20261219000000_keep_render_warm_with_pg_cron.sql` in Supabase after
-  merging.
+- Store `api_url` in Supabase Vault and apply
+  `20261219000000_keep_render_warm_with_pg_cron.sql` after merging.
 - Inspect the logged 403 CDN headers from Render (and any `Wake Render` failure
   headers) once deployed to see which edge/WAF layer is refusing requests.
 - If 403s keep failing sweeps after retries, pass the schedule already fetched

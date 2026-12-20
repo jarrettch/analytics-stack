@@ -209,9 +209,16 @@ def test_weekly_window_flags_a_missed_sunday_on_monday_without_false_alarms(firs
 
 
 def test_render_keepalive_fires_every_ten_minutes_during_collection_hours():
-    matches = [m for path in MIGRATIONS for m in KEEPALIVE.finditer(path.read_text())]
-    assert len(matches) == 1, "expected one render-keepalive schedule"
-    match = matches[0]
+    found = [(path, m) for path in MIGRATIONS for m in KEEPALIVE.finditer(path.read_text())]
+    assert len(found) == 1, "expected one render-keepalive schedule"
+    path, match = found[0]
+    sql = path.read_text()
+    # Keep overnight UTC hours out of the cron expression so pg_cron doesn't
+    # write no-op rows into cron.job_run_details all night.
+    assert match["expr"].split()[1] != "*"
+    assert "vault.secrets where name = 'api_url'" in sql
+    assert "prune-cron-job-run-details" in sql
+
     start, end = date(2026, 10, 24), date(2027, 11, 14)
     firings = et_firings(match["expr"], {int(h) for h in match["hours"].split(",")}, start, end)
     expected = [f"{hour:02d}:{minute:02d}" for hour in range(8, 23) for minute in range(0, 60, 10)]
