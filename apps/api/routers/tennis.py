@@ -24,7 +24,10 @@ _service: TennisRuns | None = None
 
 
 async def _fetch(league: str, market: str, *, main_only: bool) -> list[dict]:
-    return await fetch_sharp_odds(league, market, sweep=SharpSweep(), main_only=main_only)
+    # Tennis never reads event_start_time and uses a fresh sweep per call.
+    return await fetch_sharp_odds(
+        league, market, sweep=SharpSweep(), main_only=main_only, hydrate_starts=False
+    )
 
 
 def get_service() -> TennisRuns:

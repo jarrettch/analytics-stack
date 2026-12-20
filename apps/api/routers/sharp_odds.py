@@ -206,11 +206,18 @@ async def _hydrate_event_starts(
 
 
 async def fetch_sharp_odds(
-    league: str, market: str, *, sweep: SharpSweep, main_only: bool = True,
+    league: str,
+    market: str,
+    *,
+    sweep: SharpSweep,
+    main_only: bool = True,
+    hydrate_starts: bool = True,
 ) -> list[dict]:
     """Return every cursor page, or raise without exposing a partial market.
 
     `main_only=False` also returns alternate lines (tennis total and ace ladders).
+    `hydrate_starts=False` skips the /api/v1/events fallback for callers that do
+    not read `event_start_time` (e.g. tennis).
     """
     params = {
         "league": league, "market": market, "sportsbook": "draftkings,fanduel",
@@ -228,7 +235,8 @@ async def fetch_sharp_odds(
             raise SharpOddsError("SharpAPI pagination is missing has_more")
         rows.extend(payload["data"])
         if not pagination["has_more"]:
-            await _hydrate_event_starts(league, rows, sweep=sweep)
+            if hydrate_starts:
+                await _hydrate_event_starts(league, rows, sweep=sweep)
             return rows
         cursor = pagination.get("next_cursor")
         if not isinstance(cursor, str) or not cursor or cursor in cursors or not payload["data"]:
