@@ -646,7 +646,7 @@ def _project_score(
 @router.get("/today")
 async def get_todays_games():
     cached_response = cache.get("assembled")
-    if cached_response:
+    if cached_response is not None:
         return cached_response
 
     try:
@@ -662,7 +662,7 @@ async def get_todays_games():
         today_et = slate_date_et()
         slate_date = today_et
 
-        if not cached_scoreboard:
+        if cached_scoreboard is None:
             coros.append(get_next_nhl_scoreboard(today_et))
             fetch_keys.append("scoreboard")
         if not cached_standings:
@@ -671,7 +671,7 @@ async def get_todays_games():
         if not cached_summary:
             coros.append(get_team_summary_map())
             fetch_keys.append("team_summary")
-        if not cached_odds:
+        if cached_odds is None:
             coros.append(asyncio.to_thread(load_persisted_odds, table_name="nhl_odds"))
             fetch_keys.append("odds")
 
@@ -821,8 +821,7 @@ async def get_todays_games():
 
         has_live = any(g.get("gameStatus") == 2 for g in refined)
         assembled_ttl = CACHE_TTL_LIVE if has_live else CACHE_TTL_DEFAULT
-        if has_live:
-            cache.set_ttl("scoreboard", CACHE_TTL_LIVE)
+        cache.set_ttl("scoreboard", assembled_ttl)
         cache.set("assembled", refined, ttl=assembled_ttl)
 
         logger.info(f"NHL assembled: {len(refined)} games, TTL={assembled_ttl}s, live={has_live}")

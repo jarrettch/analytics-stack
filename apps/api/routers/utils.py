@@ -75,6 +75,10 @@ class Cache:
     def set_ttl(self, key: str, ttl: int):
         self._entries[key]["ttl"] = ttl
 
+    def invalidate(self, key: str):
+        """Expire a cached entry without dropping its stale fallback or default TTL."""
+        self._entries[key]["last_fetch"] = 0
+
 
 class UpstreamCache:
     """Short-lived cache for per-game upstream payloads, keyed by request URL.

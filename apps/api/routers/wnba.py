@@ -395,7 +395,7 @@ async def cron_fetch_odds(offset: CronOffset = 0):
 @router.get("/today")
 async def get_todays_games():
     cached_response = cache.get("assembled")
-    if cached_response:
+    if cached_response is not None:
         return cached_response
 
     try:
@@ -408,7 +408,7 @@ async def get_todays_games():
 
         tasks = []
         fetch_keys = []
-        if not cached_scoreboard:
+        if cached_scoreboard is None:
             tasks.append(fetch_wnba_scoreboard())
             fetch_keys.append("scoreboard")
         if not cached_standings:
@@ -417,7 +417,7 @@ async def get_todays_games():
         if not cached_advanced:
             tasks.append(loop.run_in_executor(None, get_advanced_stats_map))
             fetch_keys.append("advanced_stats")
-        if not cached_odds:
+        if cached_odds is None:
             tasks.append(loop.run_in_executor(None, lambda: load_persisted_odds(table_name="wnba_odds")))
             fetch_keys.append("odds")
 
@@ -630,8 +630,7 @@ async def get_todays_games():
 
         has_live_games = any(g.get('gameStatus') == 2 for g in games)
         assembled_ttl = CACHE_TTL_LIVE if has_live_games else CACHE_TTL_DEFAULT
-        if has_live_games:
-            cache.set_ttl("scoreboard", CACHE_TTL_LIVE)
+        cache.set_ttl("scoreboard", assembled_ttl)
 
         cache.set("assembled", refined_games, ttl=assembled_ttl)
         logger.info(f"WNBA response assembled with TTL={assembled_ttl}s (live games: {has_live_games})")

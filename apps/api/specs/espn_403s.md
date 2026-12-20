@@ -93,9 +93,59 @@ A burst that outlasts the retries still fails the call, as before.
   requests a minute at peak. It's unrelated to the 403s, but worth
   identifying.
 
+## Update (2026-12-19 second review)
+
+Checking Dec 17-19 Render and GitHub Actions logs surfaced two things beyond
+the initial note:
+
+- **ESPN 403s continued and hit NFL too.** On 12-19, NBA intraday props failed
+  on a 2026-12-19 scoreboard 403 (20:39Z), and NFL close props fetched all 16
+  SharpAPI pages before failing on 403s for 2026-12-18 and 2026-12-20 during
+  post-fetch `resolve()` (21:09Z). Also `nfl.py`'s 8-day parallel lookahead
+  (`asyncio.gather`) hit 3-6 immediate 403s in the same second alongside 200s
+  on Dec 17, 18, and 19 (e.g. 6 of 8 failed at 22:30:36-37Z while 2 succeeded),
+  causing `cron_fetch_odds` to fall back to SGO for those dates. That confirms
+  mixed 200/403 behavior per connection and validates retrying on a fresh
+  connection.
+- **Most Dec 18-19 workflow failures were Render edge `429`/`503`s, not ESPN.**
+  Seven of ten failed runs on Dec 18-19 failed in `Wake Render` (or the cron
+  POST) with HTTP `429` or `503` before any request reached uvicorn, all during
+  20:00-23:40 UTC. One additional NBA props failure (12-18 23:39Z) was a
+  transient `[Errno 11] Resource temporarily unavailable` writing to Supabase.
+- **The heavy `/today` poller is `ScoresStrip`.** Render logs from 12-15
+  02:40-02:41Z show one client hitting the exact 7 `ScoresStrip` endpoints in
+  the same second (`nhl/today`, `ncaaf/today`, `ncaab/today`, `wnba/today`,
+  `mlb/today`, `nba/today`, `nfl/week`), mounted in `RootLayout` across every
+  page including `/poker`. Every router checked `if cached:` instead of
+  `if cached is not None:`, so empty slates (`[]`) and empty off-season odds
+  (`{}`) bypassed the cache on every poll, and `nfl.py` never cached
+  `standings`.
+
+Additional fixes included on `fix/espn-retry`:
+
+- **Gzip retry fix and header logging (`espn_retry.py`).** `site.api.espn.com`
+  returns `content-encoding: gzip`. Rebuilding `httpx.Response` with the
+  decompressed bytes and original headers caused `httpx.DecodingError` on every
+  retry; retries now read/close and return the response directly, and log CDN
+  headers (`server`, `via`, `x-cache`, `retry-after`, `cf-ray`, `x-amz-cf-id`,
+  `akamai-grn`) when retrying.
+- **Cache fixes across routers.** Switched empty-capable cache checks to
+  `is None` / `is not None`, added `Cache.invalidate()`, cached NFL standings,
+  restored `scoreboard` TTL back to 60s when live games end, and serialized
+  NFL's 8-day collection lookahead so it doesn't fire 8 simultaneous ESPN
+  requests.
+- **Props schedule prefetch (`nba_player_props.py`, `nfl_player_props.py`).**
+  Warm the `(-1, 0, 1)` schedule dates for selected games before calling
+  SharpAPI so an ESPN outage fails up front instead of discarding a completed
+  sweep.
+
 ## Open
 
-- If 403s keep failing sweeps after retries, the next step is moving ESPN
-  calls off Render's shared egress. For example, the props gate already
-  fetches the schedule from GitHub's runners successfully, and could pass it
-  to the API.
+- Inspect the logged 403 CDN headers from Render once deployed to see which
+  edge/WAF layer is refusing requests (and whether a browser User-Agent or
+  moving calls off Render egress is needed).
+- Address Render free-tier `429`/`503` wake failures separately (either print
+  response headers on wake failures to confirm the cause, or move off Render's
+  free sleep/wake tier).
+- If 403s keep failing sweeps after retries, pass the schedule already fetched
+  by `props_schedule_gate.py` on GitHub's runner to the API.

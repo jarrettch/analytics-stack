@@ -23,6 +23,7 @@ RETRY_DELAYS = (2.0, 6.0)
 # A read timeout is left alone: three 15-second waits would overrun the props
 # guard window, and the 403s arrive immediately.
 RETRY_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout)
+_DIAGNOSTIC_HEADERS = ("server", "via", "x-cache", "retry-after", "cf-ray", "x-amz-cf-id", "akamai-grn")
 
 
 def _retries(request: httpx.Request) -> bool:
@@ -30,16 +31,24 @@ def _retries(request: httpx.Request) -> bool:
     return request.method == "GET" and (host == "espn.com" or host.endswith(".espn.com"))
 
 
-def _log_retry(request: httpx.Request, reason: object, attempt: int, delay: float) -> None:
-    logger.warning("ESPN %s answered %s; retry %d of %d in %.0fs",
-                   request.url.path, reason, attempt, len(RETRY_DELAYS), delay)
+def _diagnostic_headers(response: httpx.Response | None) -> str:
+    if response is None:
+        return ""
+    found = [f"{name}={response.headers[name]}" for name in _DIAGNOSTIC_HEADERS if name in response.headers]
+    return f" ({', '.join(found)})" if found else ""
 
 
-def _buffered(response: httpx.Response, content: bytes, request: httpx.Request) -> httpx.Response:
-    # A retry's transport closes once the body is read, so hand back a copy
-    # that no longer depends on it.
-    return httpx.Response(response.status_code, headers=response.headers,
-                          content=content, request=request, extensions=response.extensions)
+def _log_retry(
+    request: httpx.Request,
+    reason: object,
+    attempt: int,
+    delay: float,
+    response: httpx.Response | None = None,
+) -> None:
+    logger.warning(
+        "ESPN %s answered %s%s; retry %d of %d in %.0fs",
+        request.url.path, reason, _diagnostic_headers(response), attempt, len(RETRY_DELAYS), delay,
+    )
 
 
 class AsyncEspnRetryTransport(httpx.AsyncBaseTransport):
@@ -50,14 +59,19 @@ class AsyncEspnRetryTransport(httpx.AsyncBaseTransport):
         if not fresh:
             return await self._inner.handle_async_request(request)
         # A new connection, in case the refusal follows the old one's egress.
+        # Buffer and close before leaving the transport context so the caller
+        # gets a detached response without re-running Content-Encoding decoders.
         async with httpx.AsyncHTTPTransport() as transport:
             response = await transport.handle_async_request(request)
-            return _buffered(response, await response.aread(), request)
+            await response.aread()
+            await response.aclose()
+            return response
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         if not _retries(request):
             return await self._inner.handle_async_request(request)
         for attempt, delay in enumerate(RETRY_DELAYS):
+            response = None
             try:
                 response = await self._send(request, fresh=attempt > 0)
             except RETRY_ERRORS as exc:
@@ -67,7 +81,7 @@ class AsyncEspnRetryTransport(httpx.AsyncBaseTransport):
                     return response
                 reason = response.status_code
                 await response.aclose()
-            _log_retry(request, reason, attempt + 1, delay)
+            _log_retry(request, reason, attempt + 1, delay, response)
             await asyncio.sleep(delay)
         # The last attempt's answer or error is the caller's to handle.
         return await self._send(request, fresh=True)
@@ -85,12 +99,15 @@ class EspnRetryTransport(httpx.BaseTransport):
             return self._inner.handle_request(request)
         with httpx.HTTPTransport() as transport:
             response = transport.handle_request(request)
-            return _buffered(response, response.read(), request)
+            response.read()
+            response.close()
+            return response
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         if not _retries(request):
             return self._inner.handle_request(request)
         for attempt, delay in enumerate(RETRY_DELAYS):
+            response = None
             try:
                 response = self._send(request, fresh=attempt > 0)
             except RETRY_ERRORS as exc:
@@ -100,7 +117,7 @@ class EspnRetryTransport(httpx.BaseTransport):
                     return response
                 reason = response.status_code
                 response.close()
-            _log_retry(request, reason, attempt + 1, delay)
+            _log_retry(request, reason, attempt + 1, delay, response)
             time.sleep(delay)
         return self._send(request, fresh=True)
 

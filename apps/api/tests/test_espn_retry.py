@@ -4,12 +4,15 @@ These replace only httpx's network transports, so the shared client, the
 props schedule and espn_feeds run as in production.
 """
 import asyncio
+import gzip
+import json
+import logging
 from datetime import date
 
 import httpx
 import pytest
 
-from routers import espn_feeds, utils
+from routers import espn_feeds, ncaaf, nfl, utils
 from routers import nba_player_props as props
 
 SCOREBOARD = {"events": []}
@@ -33,8 +36,10 @@ def no_backoff(monkeypatch):
 class Network:
     """Answers each request with the next scripted status or exception."""
 
-    def __init__(self, *script):
+    def __init__(self, *script, gzipped: bool = False, headers: dict[str, str] | None = None):
         self.script = list(script)
+        self.gzipped = gzipped
+        self.headers = headers or {}
         self.requests: list[httpx.Request] = []
 
     def answer(self, request: httpx.Request) -> httpx.Response:
@@ -42,7 +47,17 @@ class Network:
         step = self.script.pop(0) if self.script else 200
         if isinstance(step, Exception):
             raise step
-        return httpx.Response(step, json=SCOREBOARD if step == 200 else {}, request=request)
+        body = SCOREBOARD if step == 200 else {}
+        if self.gzipped:
+            raw = gzip.compress(json.dumps(body).encode())
+            headers = {
+                "content-type": "application/json",
+                "content-encoding": "gzip",
+                "content-length": str(len(raw)),
+                **self.headers,
+            }
+            return httpx.Response(step, headers=headers, stream=httpx.ByteStream(raw), request=request)
+        return httpx.Response(step, json=body, headers=self.headers, request=request)
 
     def install(self, monkeypatch):
         async def handle_async(_transport, request):
@@ -114,3 +129,94 @@ def test_a_client_error_that_is_not_a_refusal_is_not_retried(monkeypatch):
     payload, ok = asyncio.run(props._scoreboard_for_date_with_status(date(2026, 12, 13)))
     assert (payload, ok) == ({}, False)
     assert len(network.requests) == 1
+
+
+def test_gzipped_retry_responses_decode_cleanly_async_and_sync(monkeypatch):
+    # ESPN compresses JSON responses with Content-Encoding: gzip.
+    network = Network(403, 200, gzipped=True).install(monkeypatch)
+    payload, ok = asyncio.run(props._scoreboard_for_date_with_status(date(2026, 12, 19)))
+    assert ok and payload == SCOREBOARD
+    assert len(network.requests) == 2
+
+    network = Network(403, 503, 200, gzipped=True).install(monkeypatch)
+    assert espn_feeds._get(espn_feeds.SCOREBOARD_URL.format(sport="nba")) == SCOREBOARD
+    assert len(network.requests) == 3
+
+
+def test_retry_logs_diagnostic_cdn_headers(monkeypatch, caplog):
+    Network(403, 200, headers={"server": "AkamaiGHost", "x-cache": "TCP_DENIED"}).install(monkeypatch)
+    with caplog.at_level(logging.WARNING, logger="routers.espn_retry"):
+        payload, ok = asyncio.run(props._scoreboard_for_date_with_status(date(2026, 12, 19)))
+    assert ok and payload == SCOREBOARD
+    assert "server=AkamaiGHost" in caplog.text
+    assert "x-cache=TCP_DENIED" in caplog.text
+
+
+def test_empty_slate_hits_cache_until_invalidated(monkeypatch):
+    calls = 0
+
+    async def empty_slate():
+        nonlocal calls
+        calls += 1
+        return []
+
+    ncaaf.cache.invalidate("assembled")
+    monkeypatch.setattr(ncaaf, "_assemble_slate", empty_slate)
+
+    assert asyncio.run(ncaaf.get_todays_games()) == []
+    assert asyncio.run(ncaaf.get_todays_games()) == []
+    assert calls == 1
+
+    ncaaf.cache.invalidate("assembled")
+    assert asyncio.run(ncaaf.get_todays_games()) == []
+    assert calls == 2
+
+
+def test_nfl_standings_uses_cache(monkeypatch):
+    calls = 0
+
+    async def fake_standings(season: int):
+        nonlocal calls
+        calls += 1
+        return {"KC": {"conference": "AFC"}}
+
+    nfl.cache.invalidate("standings")
+    monkeypatch.setattr(nfl, "_standings_for_season", fake_standings)
+
+    assert asyncio.run(nfl._standings(2026)) == {"KC": {"conference": "AFC"}}
+    assert asyncio.run(nfl._standings(2026)) == {"KC": {"conference": "AFC"}}
+    assert calls == 1
+
+
+def test_props_prefetch_fails_before_sharpapi_when_adjacent_day_403s(monkeypatch):
+    from datetime import datetime, timedelta
+    from unittest.mock import AsyncMock
+
+    now = datetime.now(utils.UTC).replace(microsecond=0)
+    tip = now + timedelta(minutes=45)
+    today_et = now.astimezone(utils.ET).date()
+    today_payload = {"events": [{
+        "date": tip.isoformat(),
+        "competitions": [{
+            "status": {"type": {"state": "pre", "name": "STATUS_SCHEDULED"}},
+            "competitors": [
+                {"homeAway": "away", "team": {"abbreviation": "MIA"}},
+                {"homeAway": "home", "team": {"abbreviation": "CHA"}},
+            ],
+        }],
+    }]}
+
+    async def scoreboard(target):
+        if target == today_et:
+            return today_payload, True
+        return {}, False
+
+    sharp = AsyncMock()
+    monkeypatch.setattr(props, "_scoreboard_for_date_with_status", scoreboard)
+    monkeypatch.setattr(props, "fetch_sharp_odds", sharp)
+
+    result = asyncio.run(props.collect_player_props("prefetch-test", now, "close"))
+    assert not result["success"]
+    assert not result["schedule_ok"]
+    assert result["markets_requested"] == 0
+    sharp.assert_not_called()

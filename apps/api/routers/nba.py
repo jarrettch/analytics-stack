@@ -695,7 +695,7 @@ def debug_scoreboard():
 async def get_todays_games():
     # Check if assembled response is still fresh
     cached_response = cache.get("assembled")
-    if cached_response:
+    if cached_response is not None:
         return cached_response
 
     try:
@@ -713,7 +713,7 @@ async def get_todays_games():
         tasks = []
         fetch_keys = []
 
-        if not cached_scoreboard:
+        if cached_scoreboard is None:
             tasks.append(loop.run_in_executor(None, lambda: get_nba_slate(today_et)))
             fetch_keys.append("scoreboard")
         if not cached_standings:
@@ -722,7 +722,7 @@ async def get_todays_games():
         if not cached_advanced:
             tasks.append(loop.run_in_executor(None, get_advanced_stats_map))
             fetch_keys.append("advanced_stats")
-        if not cached_odds:
+        if cached_odds is None:
             tasks.append(loop.run_in_executor(None, lambda: load_persisted_odds(table_name="nba_odds")))
             fetch_keys.append("odds")
 
@@ -943,9 +943,8 @@ async def get_todays_games():
         has_live_games = any(g.get('gameStatus') == 2 for g in games)  # gameStatus 2 = live
         assembled_ttl = CACHE_TTL_LIVE if has_live_games else CACHE_TTL_DEFAULT
 
-        # Also update scoreboard cache TTL for live games
-        if has_live_games:
-            cache.set_ttl("scoreboard", CACHE_TTL_LIVE)
+        # Also update scoreboard cache TTL for live games (and restore default when idle)
+        cache.set_ttl("scoreboard", assembled_ttl)
 
         cache.set("assembled", refined_games, ttl=assembled_ttl)
 

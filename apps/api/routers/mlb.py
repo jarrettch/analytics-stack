@@ -742,7 +742,7 @@ async def cron_settle_pitcher_ks(
 @router.get("/today")
 async def get_todays_games():
     cached_response = cache.get("assembled")
-    if cached_response:
+    if cached_response is not None:
         return cached_response
 
     try:
@@ -758,7 +758,7 @@ async def get_todays_games():
         tasks = []
         keys  = []
 
-        if not cached_schedule:
+        if cached_schedule is None:
             tasks.append(get_schedule(date_str))
             keys.append("schedule")
         if not cached_standings:
@@ -767,7 +767,7 @@ async def get_todays_games():
         if not cached_stats:
             tasks.append(get_stats_map())
             keys.append("stats")
-        if not cached_odds:
+        if cached_odds is None:
             tasks.append(asyncio.get_event_loop().run_in_executor(None, lambda: load_persisted_odds(table_name="mlb_odds")))
             keys.append("odds")
 
