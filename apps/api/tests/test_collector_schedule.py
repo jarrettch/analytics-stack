@@ -44,6 +44,10 @@ JOB = re.compile(
     r"\$job\$select ops\.dispatch_workflow\('(?P<workflow>[^']+)', array\[(?P<hours>[^\]]*)\]\)\$job\$\)"
 )
 UNSCHEDULE = re.compile(r"cron\.unschedule\('(?P<name>[^']+)'\)")
+KEEPALIVE = re.compile(
+    r"cron\.schedule\(\s*'render-keepalive',\s*'(?P<expr>[^']+)',\s*"
+    r"\$job\$select ops\.ping_render\(array\[(?P<hours>[^\]]*)\]\)\$job\$\s*\)"
+)
 
 
 def cron_calls(sql: str) -> list[re.Match]:
@@ -68,7 +72,12 @@ def scheduled_jobs():
 
 
 def cron_field(field: str, full: range) -> set[int]:
-    return set(full) if field == "*" else {int(value) for value in field.split(",")}
+    if field == "*":
+        return set(full)
+    if field.startswith("*/"):
+        step = int(field[2:])
+        return set(range(full.start, full.stop, step))
+    return {int(value) for value in field.split(",")}
 
 
 def et_firings(expr: str, et_hours: set[int], start: date, end: date) -> dict[date, list[str]]:
@@ -197,3 +206,19 @@ def test_weekly_window_flags_a_missed_sunday_on_monday_without_false_alarms(firs
         monday_check = watchdog_on(missed.date() + timedelta(days=1))
         last_run = max(s for s in sundays if s <= monday_check and s != missed)
         assert monday_check - last_run >= window, f"missed {missed} not flagged at {monday_check}"
+
+
+def test_render_keepalive_fires_every_ten_minutes_during_collection_hours():
+    matches = [m for path in MIGRATIONS for m in KEEPALIVE.finditer(path.read_text())]
+    assert len(matches) == 1, "expected one render-keepalive schedule"
+    match = matches[0]
+    start, end = date(2026, 10, 24), date(2027, 11, 14)
+    firings = et_firings(match["expr"], {int(h) for h in match["hours"].split(",")}, start, end)
+    expected = [f"{hour:02d}:{minute:02d}" for hour in range(8, 23) for minute in range(0, 60, 10)]
+
+    wrong = {}
+    for offset in range(1, (end - start).days):
+        et_day = start + timedelta(days=offset)
+        if firings.get(et_day, []) != expected:
+            wrong[et_day.isoformat()] = firings.get(et_day, [])
+    assert wrong == {}

@@ -34,6 +34,29 @@ begin
     ) = 11, 'all 11 collector jobs are installed and active';
     assert not exists (select from cron.job where jobname = 'fetch-nfl-player-props'),
         'NFL props dispatch only through the combined fetch-player-props job';
+    assert exists (
+        select from cron.job
+        where active and jobname = 'render-keepalive' and command like '%ops.ping_render(%'
+    ), 'render-keepalive job is installed and active';
+
+    queued := (select count(*) from net.http_request_queue);
+    assert ops.ping_render(array[-1]) is null,
+        'outside its ET hours render keepalive returns no request';
+    assert (select count(*) from net.http_request_queue) = queued,
+        'outside its ET hours render keepalive queues nothing';
+
+    request_id := ops.ping_render();
+    select * into request from net.http_request_queue where id = request_id;
+    assert request.method = 'GET', 'keepalive is a GET';
+    assert request.url = 'https://analytics-stack.onrender.com/health',
+        'keepalive targets Render /health';
+    assert request.headers ->> 'User-Agent' is not null, 'keepalive sends a User-Agent';
+    assert request.timeout_milliseconds = 30000, 'keepalive timeout covers cold wake';
+
+    assert not has_function_privilege('anon', 'ops.ping_render(integer[])', 'execute'),
+        'anon cannot call render keepalive';
+    assert not has_function_privilege('authenticated', 'ops.ping_render(integer[])', 'execute'),
+        'authenticated cannot call render keepalive';
 
     queued := (select count(*) from net.http_request_queue);
     assert ops.dispatch_workflow('fetch-ufc-odds.yml', array[-1]) is null,

@@ -50,10 +50,18 @@ jobs:
           set -euo pipefail
           for attempt in {1..6}; do
             echo "Render warm-up attempt ${attempt}/6. Collection has not started; each health check allows 20 seconds."
-            if curl --fail --silent --show-error --max-time 20 "$API_URL/health" >/dev/null; then
+            headers=$(mktemp)
+            if curl --fail --silent --show-error --dump-header "$headers" --max-time 20 "$API_URL/health" >/dev/null; then
+              rm -f "$headers"
               echo "Render is ready."
               exit 0
             fi
+            # Print response headers on failure so 429/503s distinguish Cloudflare from Render.
+            if [ -s "$headers" ]; then
+              echo "Warm-up response headers:"
+              grep -iE '^(HTTP/|server:|cf-ray:|retry-after:|x-render-|rndr-id:)' "$headers" || true
+            fi
+            rm -f "$headers"
             if [ "$attempt" -eq 6 ]; then
               echo "::error::Render did not become ready after six attempts; no collection was requested."
               exit 1

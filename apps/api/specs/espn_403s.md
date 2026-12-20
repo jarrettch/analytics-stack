@@ -138,14 +138,18 @@ Additional fixes included on `fix/espn-retry`:
   Warm the `(-1, 0, 1)` schedule dates for selected games before calling
   SharpAPI so an ESPN outage fails up front instead of discarding a completed
   sweep.
+- **Render keepalive via `pg_cron` (`supabase/migrations/20261219000000_keep_render_warm_with_pg_cron.sql`).**
+  Ping `/health` every 10 minutes during 08:00-22:50 ET (~480 hours/month vs
+  Render's 750 free hours/month cap) to avoid cold wakes during afternoon peak.
+  `Wake Render` in `fetch-player-props.yml` also logs response headers on
+  failure so any remaining 429/503s show whether Cloudflare or Render rejected
+  them.
 
 ## Open
 
-- Inspect the logged 403 CDN headers from Render once deployed to see which
-  edge/WAF layer is refusing requests (and whether a browser User-Agent or
-  moving calls off Render egress is needed).
-- Address Render free-tier `429`/`503` wake failures separately (either print
-  response headers on wake failures to confirm the cause, or move off Render's
-  free sleep/wake tier).
+- Apply `20261219000000_keep_render_warm_with_pg_cron.sql` in Supabase after
+  merging.
+- Inspect the logged 403 CDN headers from Render (and any `Wake Render` failure
+  headers) once deployed to see which edge/WAF layer is refusing requests.
 - If 403s keep failing sweeps after retries, pass the schedule already fetched
   by `props_schedule_gate.py` on GitHub's runner to the API.
