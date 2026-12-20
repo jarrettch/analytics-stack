@@ -132,7 +132,7 @@ async def _espn_get(params: dict | None = None) -> dict:
 
 async def _calendar() -> list[dict]:
     cached = cache.get("calendar")
-    if cached:
+    if cached is not None:
         return cached
     try:
         payload = await _espn_get()
@@ -619,7 +619,7 @@ async def cron_fetch_odds():
             return {"success": True, "card": None, "message": "No upcoming UFC card on the ESPN calendar"}
         event, card_date = found
         stats = await collect_card(event, card_date)
-        cache.set_ttl("assembled", 0)
+        cache.invalidate("assembled")
         return {
             "success": bool(stats.get("latest_persistence_ok")),
             "card": {"id": str(event.get("id")), "name": event.get("name"), "date": card_date.isoformat()},
@@ -750,7 +750,7 @@ async def _assemble_card() -> dict | None:
 @router.get("/next-card")
 async def get_next_card():
     cached = cache.get("assembled")
-    if cached:
+    if cached is not None:
         return cached
     try:
         card = await _assemble_card()

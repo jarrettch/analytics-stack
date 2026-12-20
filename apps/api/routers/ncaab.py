@@ -292,7 +292,7 @@ async def _assemble_slate() -> list[dict]:
 @router.get("/today")
 async def get_todays_games():
     cached = cache.get("assembled")
-    if cached:
+    if cached is not None:
         return cached
     try:
         refined = await _assemble_slate()
@@ -327,7 +327,7 @@ async def cron_fetch_odds(offset: CronOffset = 0):
     try:
         stats: dict = {}
         odds, fresh_count = await get_odds_map(target_date=target, collection_stats=stats)
-        cache.set_ttl("assembled", 0)
+        cache.invalidate("assembled")
         return {
             # A handled write failure keeps its stats; the collection ran and
             # its result is known. The lines may be gone from ESPN by the next

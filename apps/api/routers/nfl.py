@@ -182,11 +182,17 @@ async def _scoreboard_for_week(anchor_event: dict) -> dict:
 
 
 async def _next_scoreboard(start_date: date) -> tuple[dict, date]:
+    any_failed = False
     for offset in range(NFL_LOOKAHEAD_DAYS + 1):
         target = start_date + timedelta(days=offset)
-        scoreboard = await _scoreboard_for_date(target)
+        scoreboard, ok = await _scoreboard_for_date_with_status(target)
+        if not ok:
+            any_failed = True
+            continue
         if scoreboard.get("events"):
             return scoreboard, target
+    if any_failed:
+        raise RuntimeError(f"NFL scoreboard unavailable from {start_date}")
     return {}, start_date
 
 
@@ -201,13 +207,12 @@ async def _scheduled_collection_dates(
         start_date + timedelta(days=offset)
         for offset in range(lookahead_days + 1)
     ]
-    scoreboards = await asyncio.gather(
-        *(_scoreboard_for_date_with_status(target) for target in targets)
-    )
-
+    # Fetch sequentially rather than firing 8 simultaneous ESPN requests;
+    # parallel bursts repeatedly triggered 3-6 immediate 403s from Render.
     collection_dates = []
     unavailable_dates = []
-    for target, (scoreboard, available) in zip(targets, scoreboards):
+    for target in targets:
+        scoreboard, available = await _scoreboard_for_date_with_status(target)
         if not available:
             # Query SGO directly when ESPN is unavailable rather than risk missing
             # a rescheduled game on that date.
@@ -286,6 +291,18 @@ async def _standings_for_season(season: int) -> dict[str, dict]:
                 "pointsAgainst": round(points_against / games, 1) if games and points_against is not None else None,
             }
     return result
+
+
+async def _standings(season: int) -> dict[str, dict]:
+    cached = cache.get("standings")
+    if cached and cached.get("season") == season:
+        return cached["teams"]
+    teams = await _standings_for_season(season)
+    if teams:
+        cache.set("standings", {"season": season, "teams": teams})
+        return teams
+    stale = cache.get_stale("standings")
+    return stale["teams"] if stale and stale.get("season") == season else {}
 
 
 def _overall_record(competitor: dict) -> str:
@@ -459,7 +476,7 @@ async def _assemble_slate(*, full_week: bool = False) -> list[dict]:
     season_type = int(first_event.get("season", {}).get("type", 2) or 2)
     context_season = season_year - 1 if season_type == 1 else season_year
 
-    standings = await _standings_for_season(context_season)
+    standings = await _standings(context_season)
     game_dates = sorted({_event_date_et(event, slate_date) for event in events})
     odds_map = await asyncio.to_thread(_load_persisted_odds_for_dates, game_dates)
 
@@ -592,8 +609,8 @@ async def cron_fetch_odds(
                 and target_stats.get("snapshot_persistence_ok", False)
             )
         cache.set("odds", odds)
-        cache.set("assembled", [])
-        cache.set("weekly", [])
+        cache.invalidate("assembled")
+        cache.invalidate("weekly")
         result = {
             "success": True,
             "fresh_from_api": fresh_count,
@@ -643,7 +660,7 @@ async def cron_fetch_odds(
 @router.get("/today")
 async def get_todays_games():
     cached = cache.get("assembled")
-    if cached:
+    if cached is not None:
         return cached
     try:
         refined = await _assemble_slate()
@@ -659,7 +676,7 @@ async def get_todays_games():
 @router.get("/week")
 async def get_current_week_games():
     cached = cache.get("weekly")
-    if cached:
+    if cached is not None:
         return cached
     try:
         refined = await _assemble_slate(full_week=True)

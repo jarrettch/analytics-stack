@@ -20,6 +20,8 @@ import httpx
 from dotenv import load_dotenv
 from supabase import create_client
 
+from .espn_retry import AsyncEspnRetryTransport
+
 load_dotenv()
 
 ET = ZoneInfo("America/New_York")
@@ -72,6 +74,10 @@ class Cache:
 
     def set_ttl(self, key: str, ttl: int):
         self._entries[key]["ttl"] = ttl
+
+    def invalidate(self, key: str):
+        """Expire a cached entry without dropping its stale fallback or default TTL."""
+        self._entries[key]["last_fetch"] = 0
 
 
 class UpstreamCache:
@@ -179,10 +185,13 @@ def sgo_event_window(
 
 
 def get_http_client() -> httpx.AsyncClient:
-    """Module-level httpx client, created lazily on first use."""
+    """Module-level httpx client, created lazily on first use.
+
+    ESPN requests through it retry ESPN's intermittent 403s; see espn_retry.
+    """
     global _http_client
     if _http_client is None or _http_client.is_closed:
-        _http_client = httpx.AsyncClient(timeout=15.0)
+        _http_client = httpx.AsyncClient(timeout=15.0, transport=AsyncEspnRetryTransport())
     return _http_client
 
 

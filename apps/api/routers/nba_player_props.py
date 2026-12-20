@@ -311,6 +311,12 @@ async def collect_player_props(collection_id: str, now: datetime, phase: Phase =
         if min(game.starts_at for game in selected) < datetime.now(utils.UTC) + SWEEP_GUARD:
             raise ValueError("Workflow arrived too late for the ten-minute tip-off guard")
 
+        # resolve() inspects (hint - 1, hint, hint + 1); warm those days before
+        # spending SharpAPI calls so an ESPN outage fails up front.
+        for target in sorted({date.fromisoformat(game.game_date) + timedelta(days=offset)
+                              for game in selected for offset in (-1, 0, 1)}):
+            await schedule.day(target)
+
         # Finish fetching all markets before normalizing or writing anything.
         observations = []
         for market in MARKETS:

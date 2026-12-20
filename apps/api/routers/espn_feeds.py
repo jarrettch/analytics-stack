@@ -17,6 +17,7 @@ from collections.abc import Callable
 
 import httpx
 
+from .espn_retry import EspnRetryTransport
 from .utils import slate_date_et
 
 logger = logging.getLogger(__name__)
@@ -34,12 +35,10 @@ FTA_POSSESSION_WEIGHT = 0.44
 
 
 def _get(url: str, params: dict | None = None) -> dict:
-    response = httpx.get(
-        url,
-        params=params or {"region": "us", "lang": "en"},
-        timeout=REQUEST_TIMEOUT,
-        follow_redirects=True,
-    )
+    # A client per call, as httpx.get did, with ESPN's intermittent 403s retried.
+    with httpx.Client(timeout=REQUEST_TIMEOUT, follow_redirects=True,
+                      transport=EspnRetryTransport()) as client:
+        response = client.get(url, params=params or {"region": "us", "lang": "en"})
     response.raise_for_status()
     return response.json()
 
