@@ -175,3 +175,92 @@ def test_main_line_filter_is_sent_by_default_and_omitted_on_request(provider):
 
     assert requests[0]["params"]["is_main_line"] == "true"
     assert "is_main_line" not in requests[1]["params"]
+
+
+def test_missing_event_start_time_is_hydrated_once_per_sweep_from_events(provider):
+    responses, _, requests = provider
+    odds_row_1 = {"selection_id": "one", "event_id": "nfl_cin_car_2026-12-20_b2", "event_uuid": "uuid-1"}
+    odds_row_2 = {"selection_id": "two", "event_id": "other-id", "event_uuid": "uuid-2"}
+    events_payload = {
+        "data": [
+            {"id": "nfl_cin_car_2026-12-20_b2", "uuid": "uuid-1", "start_time": "2026-12-20T18:00:00Z"},
+            {"id": "nfl_buf_nyj_2026-12-20_b2", "uuid": "uuid-2", "start_time": "2026-12-20T21:05:00Z"},
+        ],
+        "pagination": {"has_more": False, "next_cursor": None},
+    }
+    responses.extend([
+        (200, page([odds_row_1]), {}),
+        (200, events_payload, {}),
+        (200, page([odds_row_2]), {}),
+    ])
+    sweep = sharp.SharpSweep()
+
+    first = asyncio.run(sharp.fetch_sharp_odds("nfl", "player_receptions", sweep=sweep))
+    second = asyncio.run(sharp.fetch_sharp_odds("nfl", "player_receiving_yards", sweep=sweep))
+
+    assert first[0]["event_start_time"] == "2026-12-20T18:00:00Z"
+    assert second[0]["event_start_time"] == "2026-12-20T21:05:00Z"
+    # Two odds markets + one cached /events call across the whole sweep.
+    assert sweep.requests_made == 3
+    assert sweep.pages_fetched == 2
+    assert len(requests) == 3
+    assert requests[1]["params"] == {"league": "nfl", "limit": 200}
+
+
+def test_existing_event_start_time_skips_events_request(provider):
+    responses, _, requests = provider
+    row = {"selection_id": "one", "event_id": "nfl_cin_car_2026-12-20_b2",
+           "event_start_time": "2026-12-20T18:00:00Z"}
+    responses.append((200, page([row]), {}))
+    rows, sweep = fetch()
+    assert rows[0]["event_start_time"] == "2026-12-20T18:00:00Z"
+    assert sweep.requests_made == 1
+    assert len(requests) == 1
+
+
+def test_hydrate_starts_false_skips_events_request(provider):
+    responses, _, requests = provider
+    row = {"selection_id": "one", "event_id": "atp_match_2026-12-20_b1"}
+    responses.append((200, page([row]), {}))
+    sweep = sharp.SharpSweep()
+    rows = asyncio.run(
+        sharp.fetch_sharp_odds("atp", "moneyline", sweep=sweep, hydrate_starts=False)
+    )
+    assert "event_start_time" not in rows[0]
+    assert sweep.requests_made == 1
+    assert len(requests) == 1
+
+
+def test_events_hydration_paginates_and_leaves_unmatched_rows_unhydrated(provider):
+    responses, _, requests = provider
+    row_p2 = {"selection_id": "one", "event_id": "nba_page2", "event_uuid": "uuid-2"}
+    row_missing = {"selection_id": "two", "event_id": "nba_unknown", "event_uuid": "uuid-missing"}
+    events_p1 = {
+        "data": [{"id": "nba_page1", "uuid": "uuid-1", "start_time": "2026-12-20T20:00:00Z"}],
+        "pagination": {"has_more": True, "next_cursor": "ev-page-2"},
+    }
+    events_p2 = {
+        "data": [{"id": "nba_page2", "uuid": "uuid-2", "start_time": "2026-12-20T22:30:00Z"}],
+        "pagination": {"has_more": False, "next_cursor": None},
+    }
+    responses.extend([
+        (200, page([row_p2, row_missing]), {}),
+        (200, events_p1, {}),
+        (200, events_p2, {}),
+    ])
+    sweep = sharp.SharpSweep()
+    rows = asyncio.run(sharp.fetch_sharp_odds("nba", "player_points", sweep=sweep))
+
+    assert rows[0]["event_start_time"] == "2026-12-20T22:30:00Z"
+    assert "event_start_time" not in rows[1]
+    assert requests[2]["params"]["cursor"] == "ev-page-2"
+    assert sweep.requests_made == 3
+    assert sweep.pages_fetched == 1
+
+
+def test_events_hydration_failure_raises_sharp_odds_error(provider):
+    responses, _, _ = provider
+    row = {"selection_id": "one", "event_id": "nba_1"}
+    responses.extend([(200, page([row]), {}), (400, {"error": {"code": "bad_request"}}, {})])
+    with pytest.raises(sharp.SharpOddsError, match="HTTP 400: bad_request"):
+        fetch()

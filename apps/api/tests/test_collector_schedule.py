@@ -210,22 +210,26 @@ def test_weekly_window_flags_a_missed_sunday_on_monday_without_false_alarms(firs
 
 def test_render_keepalive_fires_every_ten_minutes_during_collection_hours():
     found = [(path, m) for path in MIGRATIONS for m in KEEPALIVE.finditer(path.read_text())]
-    assert len(found) == 1, "expected one render-keepalive schedule"
-    path, match = found[0]
-    sql = path.read_text()
-    # Keep overnight UTC hours out of the cron expression so pg_cron doesn't
-    # write no-op rows into cron.job_run_details all night.
+    assert found, "expected a render-keepalive schedule"
+    # Scheduling by name replaces earlier migrations; replay the final schedule.
+    path, match = found[-1]
+    all_sql = "\n".join(p.read_text() for p, _ in found)
+    # Keep dead UTC hour(s) out of the cron expression so pg_cron doesn't
+    # write unnecessary no-op rows into cron.job_run_details.
     assert match["expr"].split()[1] != "*"
-    assert "vault.secrets where name = 'api_url'" in sql
-    assert "prune-cron-job-run-details" in sql
+    assert "vault.secrets where name = 'api_url'" in path.read_text()
+    assert "prune-cron-job-run-details" in all_sql
 
     start, end = date(2026, 10, 24), date(2027, 11, 14)
+    active_hours = frozenset({*range(0, 5), *range(7, 24)})
     firings = et_firings(match["expr"], {int(h) for h in match["hours"].split(",")}, start, end)
-    expected = [f"{hour:02d}:{minute:02d}" for hour in range(8, 23) for minute in range(0, 60, 10)]
+    # Compare against every real 10-minute UTC tick landing in active_hours
+    # (on fall-back Sunday 01:xx occurs twice; on spring-forward 02:xx doesn't exist).
+    expected_by_day = et_firings("*/10 * * * *", set(active_hours), start, end)
 
     wrong = {}
     for offset in range(1, (end - start).days):
         et_day = start + timedelta(days=offset)
-        if firings.get(et_day, []) != expected:
+        if firings.get(et_day, []) != expected_by_day.get(et_day, []):
             wrong[et_day.isoformat()] = firings.get(et_day, [])
     assert wrong == {}
