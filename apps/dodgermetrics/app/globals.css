@@ -1,55 +1,30 @@
 @import "tailwindcss";
 
-/* Scan the shared UI package for Tailwind classes */
-@source "../../../packages/ui";
-
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
+/* Home whites: blue lettering, with red kept for jersey numbers and the
+   high end of the percentile scale. */
+@theme inline {
+  --color-dodger: #005a9c;
+  --color-number: #c8102e;
+  --color-ink: #14263a;
+  --color-muted: #55677a;
+  --color-line: #d5dde5;
+  --font-sans: var(--font-geist-sans), sans-serif;
+  --font-display: var(--font-barlow), sans-serif;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
-}
-
-html,
-body {
-  max-width: 100vw;
-  overflow-x: hidden;
-}
-
-body {
-  color: var(--foreground);
-  background: var(--background);
-}
-
-* {
-  box-sizing: border-box;
-  padding: 0;
-  margin: 0;
-}
-
-a {
-  color: inherit;
-  text-decoration: none;
-}
-
-.imgDark {
-  display: none;
-}
-
-@media (prefers-color-scheme: dark) {
+@layer base {
   html {
-    color-scheme: dark;
+    color-scheme: light;
   }
 
-  .imgLight {
-    display: none;
+  body {
+    background: #ffffff;
+    color: var(--color-ink);
+    font-family: var(--font-sans);
   }
-  .imgDark {
-    display: unset;
+
+  :focus-visible {
+    outline: 3px solid var(--color-number);
+    outline-offset: 3px;
   }
 }
