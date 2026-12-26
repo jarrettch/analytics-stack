@@ -15,6 +15,7 @@ const barlow = Barlow_Condensed({
 });
 
 export const metadata: Metadata = {
+  metadataBase: new URL("https://dodgermetricsv2.vercel.app"),
   title: { default: "Dodgermetrics", template: "%s | Dodgermetrics" },
   description: "Dodgers player stats and Statcast numbers, updated daily.",
 };

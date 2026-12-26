@@ -9,6 +9,17 @@ export default async function Page() {
 
   return (
     <>
+      <Link
+        href="/stories/royce-lewis"
+        className="mb-12 block max-w-2xl border-l-4 border-number pl-5"
+      >
+        <span className="text-sm text-muted">Player deep dive</span>
+        <span className="mt-1 block font-display text-3xl font-semibold text-dodger underline-offset-4 hover:underline">
+          Royce Lewis already found his 2023 bat speed. Now he has to hit a
+          slider.
+        </span>
+      </Link>
+
       <h1 className="font-display text-5xl font-bold text-dodger">
         40-man roster
       </h1>

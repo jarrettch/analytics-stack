@@ -13,6 +13,9 @@
   },
   "dependencies": {
     "@tailwindcss/postcss": "^4.1.18",
+    "d3-scale": "^4",
+    "d3-shape": "^3",
+    "marked": "^18",
     "next": "16.1.5",
     "postcss": "^8.5.6",
     "react": "^19.2.0",
@@ -22,6 +25,8 @@
   "devDependencies": {
     "@repo/eslint-config": "workspace:*",
     "@repo/typescript-config": "workspace:*",
+    "@types/d3-scale": "^4",
+    "@types/d3-shape": "^3",
     "@types/node": "^22.15.3",
     "@types/react": "19.2.2",
     "@types/react-dom": "19.2.2",
