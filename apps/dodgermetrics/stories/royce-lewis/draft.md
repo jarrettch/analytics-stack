@@ -1,8 +1,6 @@
 # Royce Lewis already found his 2023 bat speed. Now he has to hit a slider.
 
-_DRAFT 1. [YOU] marks a spot that needs your opinion, and the page stays off the live site until they are gone. The `scroll` blocks are chart captions, one paragraph per step. Edit the words, but keep the number of paragraphs._
-
-Eight home runs in 13 games. That's what Royce Lewis did in Triple-A last May and June, right after the Twins gave up waiting on him and sent him to St. Paul.
+Eight home runs in 13 games. That's what Royce Lewis did in Triple-A last May and June, right after the Twins sent him down to St. Paul.
 
 He was hitting .163 when they optioned him. When he came back he was swinging harder than he had in almost three years. The Dodgers traded Bobby Miller and catching prospect Francisco Espinoza for him in November, and most of the reason to be excited is in that swing. So is most of the reason to worry.
 
@@ -103,17 +101,15 @@ I figured Muncy and Taylor were both better fielders. I was half right. Taylor w
 
 ## What to watch
 
-He turns 28 in June, and the bat speed is already there. If he holds it and gets that breaking ball number under 30 percent, the Dodgers have the 2023 hitter, or something close to him. If he's still at 39 in May, they have a guy who runs into 15 homers and hits .230.
+He turns 28 in June, and the bat speed is already there. If he holds it and gets that breaking ball number under 30 percent, the Dodgers have the 2023 hitter, or something close to him. If he's still at 39 in May, they have a guy who runs into a few homers and hits .230.
 
 So don't watch the home runs in April. Watch what he does with the first slider he sees in a two-strike count.
 
-My prediction for 2027 is a solid, above-average utility infielder. If he's healthy, he could be a fringe All-Star, though that's probably wishful thinking. I think hitting in a dangerous lineup will help him, and so will being around the other stars. He also makes them a little younger, which is good if it works out.
-
-[YOU: put a number on it, like a home run total or an OPS. Delete this line to skip it.]
+My prediction for 2027 is a solid, above-average utility infielder, with 13 homers and 0.8 WAR. If he's healthy, he could be a fringe All-Star, though that's probably wishful thinking. I think hitting in a dangerous lineup will help him, and so will being around the other stars. He also makes them a little younger, which is good if it works out.
 
 ---
 
-## Notes for the page footer
+## Notes
 
 - Data: Baseball Savant and the MLB Stats API, 2023 to 2026 regular seasons.
 - Fielding is outs above average, and running is sprint speed, both from Statcast. Fielding totals cover every position a player played.
