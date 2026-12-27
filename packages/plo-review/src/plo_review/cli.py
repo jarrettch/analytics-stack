@@ -1,0 +1,272 @@
+"""Command line entry point."""
+
+import argparse
+from pathlib import Path
+
+import cv2
+
+from . import assets
+from .detect import find_tables, normalize
+from .video import Video
+
+
+def _detect(args: argparse.Namespace) -> int:
+    logo, close = assets.load_image("logo.png"), assets.load_image("close.png")
+    out = Path(args.out).expanduser() if args.out else None
+    if out:
+        out.mkdir(parents=True, exist_ok=True)
+    with Video(args.video) as video:
+        info = video.info
+        print(f"{info.path.name}: {info.width}x{info.height} @ {info.fps:g} fps, {info.duration:.1f}s")
+        for t in args.at:
+            frame = video.frame_at(t)
+            tables = find_tables(frame, logo, close)
+            print(f"t={t:g}s: {len(tables)} table(s)")
+            annotated = frame.copy()
+            for i, table in enumerate(tables):
+                flags = []
+                if table.clipped(frame.shape):
+                    flags.append("clipped")
+                if not table.passes_gate():
+                    flags.append("BELOW RESOLUTION GATE")
+                print(
+                    f"  [{i}] x={table.x} y={table.y} {table.width}x{table.height} "
+                    f"scale={table.scale:.3f} title-bar={table.c:.3f} logo={table.score:.2f}"
+                    + (f"  ({', '.join(flags)})" if flags else "")
+                )
+                cx, cy, cw, ch = table.canvas
+                cv2.rectangle(annotated, (table.x, table.y), (table.x + table.width, table.y + table.height), (0, 255, 255), 2)
+                cv2.rectangle(annotated, (cx, cy), (cx + cw, cy + ch), (0, 255, 0), 1)
+                if out:
+                    cv2.imwrite(str(out / f"t{t:g}_table{i}.png"), normalize(frame, table))
+            if out:
+                cv2.imwrite(str(out / f"t{t:g}_frame.png"), annotated)
+    return 0
+
+
+def _scan(args: argparse.Namespace) -> int:
+    from .title import read_title
+    from .tracker import Tracker
+
+    tracker = Tracker(assets.load_image("logo.png"), assets.load_image("close.png"), read_title)
+    with Video(args.video) as video:
+        info = video.info
+        print(f"{info.path.name}: {info.width}x{info.height} @ {info.fps:g} fps, {info.duration:.1f}s")
+        step = max(round(info.fps * args.every), 1)
+        last = 0.0
+        for ts, frame in video.frames(start=args.start, step=step):
+            if args.end is not None and ts > args.end:
+                break
+            last = ts
+            for event in tracker.update(ts, frame):
+                _print_event(event)
+        for event in tracker.finish(last):
+            _print_event(event)
+    print("tables:")
+    for track in tracker.tracks:
+        title = track.title
+        what = (
+            f"{title.name} {title.game} {'/'.join(f'{b:g}' for b in title.blinds)}"
+            if title
+            else f"unidentified ({track.title_text!r})"
+        )
+        if title and title.ante:
+            what += f" ante {title.ante:g}"
+        notes = []
+        if title and not title.is_plo5:
+            notes.append("skipped: not PLO5")
+        if not track.table.passes_gate():
+            notes.append("BELOW RESOLUTION GATE")
+        print(
+            f"  #{track.track_id} {what}  {track.first_seen:.0f}s-{track.closed_at:.0f}s  "
+            f"scale {track.table.scale:.3f}" + (f"  ({', '.join(notes)})" if notes else "")
+        )
+    return 0
+
+
+def _canvases(video: Video, times: list[float], plo5_only: bool = False):
+    """(t, table index, normalized canvas) for every table at each time.
+
+    plo5_only reads each title and drops windows that aren't a PLO5 table (the
+    lobby, other games), at the cost of one OCR call per window.
+    """
+    from .title import read_title
+
+    logo, close = assets.load_image("logo.png"), assets.load_image("close.png")
+    for t in times:
+        frame = video.frame_at(t)
+        for i, table in enumerate(find_tables(frame, logo, close)):
+            if not table.passes_gate():
+                continue
+            if plo5_only:
+                _, info = read_title(frame, table)
+                if not (info and info.is_plo5):
+                    continue
+            yield t, i, normalize(frame, table)
+
+
+def _times(args: argparse.Namespace, duration: float) -> list[float]:
+    if args.at:
+        return args.at
+    return [t * args.every for t in range(int(duration / args.every))]
+
+
+def _seatmap(args: argparse.Namespace) -> int:
+    from . import seatmap
+
+    out = Path(args.out).expanduser()
+    out.mkdir(parents=True, exist_ok=True)
+    with Video(args.video) as video:
+        for t, i, canvas in _canvases(video, _times(args, video.info.duration)):
+            seat_map = seatmap.load(args.map) if args.map else seatmap.detect_map(canvas)
+            print(f"t={t:g}s table {i}: {seat_map.name if seat_map else 'size unknown'}")
+            if seat_map:
+                cv2.imwrite(str(out / f"t{t:g}_table{i}_{seat_map.name}.png"), seatmap.draw(canvas, seat_map))
+    return 0
+
+
+def _cards(args: argparse.Namespace) -> int:
+    from . import cards
+    from .seatmap import BOARD_RANKS, HERO_RANKS
+
+    templates = cards.load_templates()
+    out = Path(args.out).expanduser() if args.out else None
+    if out:
+        out.mkdir(parents=True, exist_ok=True)
+
+    def show(reads: list) -> str:
+        return " ".join(
+            "--" if r is None else (r.card or r.rank + "?") + ("~" if r.dimmed else "") + ("" if r.confident else "!")
+            for r in reads
+        )
+
+    with Video(args.video) as video:
+        for t, i, canvas in _canvases(video, _times(args, video.info.duration)):
+            board, hero = cards.read_board(canvas, templates), cards.read_hero(canvas, templates)
+            print(f"t={t:g}s table {i}: board {show(board)} | hero {show(hero)}")
+            if out:
+                for (x, y, w, h), r in zip(BOARD_RANKS + HERO_RANKS, board + hero, strict=True):
+                    colour = (0, 255, 0) if r and r.confident else (0, 0, 255)
+                    cv2.rectangle(canvas, (x, y), (x + w - 1, y + h - 1), colour, 1)
+                    if r:
+                        label = f"{r.card or r.rank + '?'} {r.score:.2f}"
+                        cv2.putText(canvas, label, (x, y - 3), cv2.FONT_HERSHEY_SIMPLEX, 0.35, colour, 1)
+                cv2.imwrite(str(out / f"t{t:g}_table{i}_cards.png"), canvas)
+    print("-- no card, ~ dimmed, ! unsure (low margin or unknown suit)")
+    return 0
+
+
+def _reads(args: argparse.Namespace) -> int:
+    import time
+
+    from . import reads
+
+    path = Path(args.out).expanduser() if args.out else reads.cache_dir() / f"{Path(args.video).stem}.jsonl"
+    began = time.time()
+    n = reads.write(reads.build(args.video, every=args.every_frame, start=args.start, end=args.end), path)
+    print(f"{n} rows -> {path} ({time.time() - began:.0f}s)")
+    return 0
+
+
+def _hands(args: argparse.Namespace) -> int:
+    from . import hands, reads
+
+    cache = Path(args.cache).expanduser()
+    if not cache.exists():
+        cache = reads.cache_dir() / f"{Path(args.cache).stem}.jsonl"
+    rows = reads.load(cache)
+    video = next((r["video"] for r in rows if r.get("event") == "meta"), cache.stem)
+    found = hands.build(rows)
+    path = Path(args.out).expanduser() if args.out else reads.cache_dir().parent / "hands" / cache.name
+    hands.write(found, video, path)
+    for h in found:
+        if args.all or h.problems:
+            print(hands.summary(h))
+    whole = [h for h in found if not h.incomplete]
+    clean = sum(not h.problems for h in whole)
+    print(f"{len(found)} hands, {len(found) - len(whole)} partly off screen; {clean} of the other {len(whole)} reconcile -> {path}")
+    return 0
+
+
+def _calibrate(args: argparse.Namespace) -> int:
+    import json
+
+    from .calibrate import measure
+
+    with Video(args.video) as video:
+        canvases = [c for _, _, c in _canvases(video, _times(args, video.info.duration), plo5_only=True)]
+    print(f"{len(canvases)} table canvases")
+    if not canvases:
+        print("no PLO5 table above the resolution gate at those times")
+        return 1
+    try:
+        draft = measure(
+            canvases, assets.load_image("button.png"), assets.load_image("betchip.png"), assets.load_image("backs.png")
+        )
+    except ValueError as e:
+        print(e)
+        return 1
+    for name, found in draft.pop("clusters").items():
+        print(f"{name} (x, y, frames, spread px):")
+        for c in found:
+            print(f"  {c}")
+    print('{\n  "seats": [')
+    print(",\n".join(f"    {json.dumps(seat)}" for seat in draft["seats"]))
+    print("  ]\n}")
+    return 0
+
+
+def _print_event(event) -> None:
+    t = event.track
+    where = f"at ({t.table.x},{t.table.y}) scale {t.table.scale:.3f}"
+    label = t.name or "?"
+    print(f"  {event.ts:8.1f}s  #{t.track_id} {event.kind:<10} {label:<10} {where}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="plo-review")
+    sub = parser.add_subparsers(dest="command", required=True)
+    detect = sub.add_parser("detect", help="find tables in frames of a recording")
+    detect.add_argument("video")
+    detect.add_argument("--at", type=float, nargs="+", default=[0.0], help="timestamps in seconds")
+    detect.add_argument("--out", help="write annotated frames and normalized tables here (outside the repo)")
+    detect.set_defaults(func=_detect)
+    scan = sub.add_parser("scan", help="follow tables through a recording and list them")
+    scan.add_argument("video")
+    scan.add_argument("--every", type=float, default=1.0, help="seconds between sampled frames")
+    scan.add_argument("--start", type=float, default=0.0)
+    scan.add_argument("--end", type=float)
+    scan.set_defaults(func=_scan)
+    rd = sub.add_parser("reads", help="decode a recording once and write the frame-reads cache (outside the repo)")
+    rd.add_argument("video")
+    rd.add_argument("--every-frame", type=int, default=1, help="decode every n-th frame (2 for a 30 fps recording)")
+    rd.add_argument("--start", type=float, default=0.0)
+    rd.add_argument("--end", type=float)
+    rd.add_argument("--out", help="default: <assets>/../cache/<video name>.jsonl")
+    rd.set_defaults(func=_reads)
+    hd = sub.add_parser("hands", help="rebuild hand histories from a recording's frame-reads cache")
+    hd.add_argument("cache", help="the cache file, or the recording's name")
+    hd.add_argument("--all", action="store_true", help="print every hand, not only those that don't add up")
+    hd.add_argument("--out", help="default: <assets>/../hands/<video name>.jsonl")
+    hd.set_defaults(func=_hands)
+    for name, func, text in (
+        ("seatmap", _seatmap, "draw the seat map on normalized tables, to check it against footage"),
+        ("calibrate", _calibrate, "measure seat-map anchors from footage of one table size; prints a draft map"),
+        ("cards", _cards, "read board and hero cards on normalized tables; prints reads, --out draws them"),
+    ):
+        p = sub.add_parser(name, help=text)
+        p.add_argument("video")
+        p.add_argument("--at", type=float, nargs="+", help="timestamps in seconds (default: every --every s)")
+        p.add_argument("--every", type=float, default=30.0)
+        if name == "cards":
+            p.add_argument("--out", help="write overlays here (outside the repo)")
+        if name == "seatmap":
+            p.add_argument("--out", required=True, help="write overlays here (outside the repo)")
+            p.add_argument("--map", choices=["6max", "8max"], help="default: detect from the avatars")
+        p.set_defaults(func=func)
+    args = parser.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

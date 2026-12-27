@@ -1,0 +1,11 @@
+{
+  "note": "Canonical canvas pixels, measured 2026-12-17 (plo-review calibrate). Seats clockwise from the bottom (hero) seat.",
+  "seats": [
+    {"where": "bottom",    "avatar": [458, 512], "plate": "right", "bet_chip": [468, 378], "button": [438, 414]},
+    {"where": "left",      "avatar": [190, 390], "plate": "left",  "bet_chip": [285, 344], "button": [238, 424]},
+    {"where": "top-left",  "avatar": [226, 166], "plate": "left",  "bet_chip": [322, 202], "button": [282, 160]},
+    {"where": "top",       "avatar": [550, 110], "plate": "left",  "bet_chip": [514, 188], "button": [574, 156]},
+    {"where": "top-right", "avatar": [782, 164], "plate": "right", "bet_chip": [669, 202], "button": [724, 160]},
+    {"where": "right",     "avatar": [818, 390], "plate": "right", "bet_chip": [706, 345], "button": [766, 424]}
+  ]
+}
