@@ -1,5 +1,7 @@
 # Royce Lewis already found his 2023 bat speed. Now he has to hit a slider.
 
+_By Jarrett Harris_
+
 Eight home runs in 13 games. That's what Royce Lewis did in Triple-A last May and June, right after the Twins sent him down to St. Paul.
 
 He was hitting .163 when they optioned him. When he came back he was swinging harder than he had in almost three years. The Dodgers traded Bobby Miller and catching prospect Francisco Espinoza for him in November, and most of the reason to be excited is in that swing. So is most of the reason to worry.
