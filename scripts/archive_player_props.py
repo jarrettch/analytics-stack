@@ -31,6 +31,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -141,66 +142,73 @@ def fetch_day(source, day: date, expected: int, folder: Path) -> list[Path]:
     return pages
 
 
-def quote(path: Path) -> str:
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def sql_string(path: Path) -> str:
     return "'" + str(path).replace("'", "''") + "'"
 
 
 def write_verified(pages: list[Path], day: date, expected: int, target: Path) -> dict:
     """Write target from CSV pages, and move it into place only if it matches them."""
-    con = duckdb.connect()
-    con.execute("set timezone = 'UTC'")
-    # Everything arrives as text, so a cast that would lose data fails below
-    # instead of being sniffed into a different type. An unquoted empty field
-    # is null; a quoted one is an empty string.
-    con.execute(
-        "create table raw as select * from read_csv(?, header=true, all_varchar=true, "
-        "delim=',', quote='\"', escape='\"', nullstr='', allow_quoted_nulls=false, "
-        "auto_detect=false, columns=" + csv_columns(pages[0]) + ")",
-        [[str(p) for p in pages]],
-    )
-    columns = [row[0] for row in con.execute("describe raw").fetchall()]
-    typed = ", ".join(f'cast("{c}" as {TYPES.get(c, "VARCHAR")}) as "{c}"' for c in columns)
-
-    rows, ids, dates = con.execute(
-        "select count(*), count(distinct id), count(*) filter (where cast(game_date as date) = ?) from raw",
-        [day],
-    ).fetchone()
-    if not rows == ids == dates == expected:
-        raise ArchiveError(
-            f"{day}: expected {expected} rows, fetched {rows} ({ids} distinct ids, {dates} on the date)"
-        )
-    for column in DECIMALS:
-        rounded = con.execute(
-            f'select count(*) from raw where cast("{column}" as double) '
-            f'is distinct from cast(cast("{column}" as {DECIMALS[column]}) as double)'
-        ).fetchone()[0]
-        if rounded:
-            raise ArchiveError(f"{day}: {rounded} {column} values don't fit {DECIMALS[column]}")
-
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_suffix(".partial")
-    # Repeated values next to each other compress best.
-    con.execute(
-        f"copy (select {typed} from raw order by bookmaker_id, selection_id, provider_timestamp, id) "
-        f"to {quote(partial)} (format parquet, compression zstd, compression_level 9)"
-    )
-    archived = f"read_parquet({quote(partial)}, hive_partitioning=false)"
-    different = con.execute(
-        f"select (select count(*) from (select {typed} from raw except all select * from {archived}))"
-        f" + (select count(*) from (select * from {archived} except all select {typed} from raw))"
-    ).fetchone()[0]
-    if different:
-        partial.unlink()
-        raise ArchiveError(f"{day}: {different} rows differ after reading the Parquet back")
-    min_id, max_id = con.execute(f"select min(id), max(id) from {archived}").fetchone()
-    con.close()
-    partial.replace(target)
+    try:
+        with duckdb.connect() as con:
+            con.execute("set timezone = 'UTC'")
+            # Everything arrives as text, so a cast that would lose data fails below
+            # instead of being sniffed into a different type. An unquoted empty field
+            # is null; a quoted one is an empty string.
+            con.execute(
+                "create table raw as select * from read_csv(?, header=true, all_varchar=true, "
+                "delim=',', quote='\"', escape='\"', nullstr='', allow_quoted_nulls=false, "
+                "auto_detect=false, columns=" + csv_columns(pages[0]) + ")",
+                [[str(p) for p in pages]],
+            )
+            columns = [row[0] for row in con.execute("describe raw").fetchall()]
+            typed = ", ".join(f'cast("{c}" as {TYPES.get(c, "VARCHAR")}) as "{c}"' for c in columns)
+
+            rows, ids, dates = con.execute(
+                "select count(*), count(distinct id), count(*) filter (where cast(game_date as date) = ?) from raw",
+                [day],
+            ).fetchone()
+            if not rows == ids == dates == expected:
+                raise ArchiveError(
+                    f"{day}: expected {expected} rows, fetched {rows} ({ids} distinct ids, {dates} on the date)"
+                )
+            for column in DECIMALS:
+                rounded = con.execute(
+                    f'select count(*) from raw where cast("{column}" as double) '
+                    f'is distinct from cast(cast("{column}" as {DECIMALS[column]}) as double)'
+                ).fetchone()[0]
+                if rounded:
+                    raise ArchiveError(f"{day}: {rounded} {column} values don't fit {DECIMALS[column]}")
+
+            # Repeated values next to each other compress best.
+            con.execute(
+                f"copy (select {typed} from raw order by bookmaker_id, selection_id, provider_timestamp, id) "
+                f"to {sql_string(partial)} (format parquet, compression zstd, compression_level 9)"
+            )
+            archived = f"read_parquet({sql_string(partial)}, hive_partitioning=false)"
+            different = con.execute(
+                f"select (select count(*) from (select {typed} from raw except all select * from {archived}))"
+                f" + (select count(*) from (select * from {archived} except all select {typed} from raw))"
+            ).fetchone()[0]
+            if different:
+                raise ArchiveError(f"{day}: {different} rows differ after reading the Parquet back")
+            min_id, max_id = con.execute(f"select min(id), max(id) from {archived}").fetchone()
+            partial.replace(target)
+    except duckdb.Error as error:
+        raise ArchiveError(f"{day}: {error}") from error
+    finally:
+        partial.unlink(missing_ok=True)
     return {
         "rows": rows,
         "min_id": min_id,
         "max_id": max_id,
         "bytes": target.stat().st_size,
-        "sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
+        "sha256": sha256(target),
         "archived_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
 
@@ -208,6 +216,10 @@ def write_verified(pages: list[Path], day: date, expected: int, target: Path) ->
 def csv_columns(page: Path) -> str:
     with page.open(encoding="utf-8") as handle:
         names = handle.readline().strip().split(",")
+    # These go into SQL as they are.
+    odd = [name for name in names if not re.fullmatch(r"[a-z_][a-z0-9_]*", name)]
+    if odd:
+        raise ArchiveError(f"unexpected column names: {odd}")
     return "{" + ", ".join(f"'{name}': 'VARCHAR'" for name in names) + "}"
 
 
@@ -228,10 +240,10 @@ def archive(source, league: str, out: Path, since: date, until: date) -> list[st
             relative = Path(f"month={key[:7]}") / f"{key}.parquet"
             with tempfile.TemporaryDirectory() as folder:
                 pages = fetch_day(source, day, count, Path(folder))
+                # Before the file is written, so a failure here leaves nothing behind.
+                if source.count(day) != count:
+                    raise ArchiveError(f"{key}: Supabase's row count changed during the export")
                 entry = write_verified(pages, day, count, root / relative)
-            if source.count(day) != count:
-                (root / relative).unlink()
-                raise ArchiveError(f"{key}: Supabase's row count changed during the export")
             manifest[key] = {"file": str(relative), **entry}
             partial = manifest_path.with_suffix(".partial")
             partial.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
@@ -254,7 +266,7 @@ def verify(league: str, out: Path, copy: Path) -> list[str]:
         path = copy / f"league={league}" / entry["file"]
         if not path.is_file():
             problems.append(f"{entry['file']}: missing")
-        elif hashlib.sha256(path.read_bytes()).hexdigest() != entry["sha256"]:
+        elif sha256(path) != entry["sha256"]:
             problems.append(f"{entry['file']}: hash differs")
     return problems
 
