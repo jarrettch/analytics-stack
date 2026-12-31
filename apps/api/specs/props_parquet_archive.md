@@ -18,7 +18,8 @@ Postgres, and hold only two weeks of raw rows in Postgres.
 `scripts/archive_player_props.py --league nba|nfl` writes one file per game
 date and records it in `manifest.json`. It is read-only against Supabase. A
 date is recorded only if the rows fetched match Supabase's exact count before
-and after, ids are unique, and the file read back equals the rows fetched.
+and after, ids are unique, and the file read back equals the rows fetched. It
+pauses during the props sweeps so its reads don't compete with collection.
 
 NBA run on 2026-12-29: 59 dates (2026-10-26 to 2026-12-27), 867,351 rows,
 10 MB.
@@ -54,13 +55,19 @@ Measured on the archive: about 83k rows for 59 dates.
 
 ## 4. Trim
 
-A migration adds an `ops` procedure that takes a date with the manifest's row
-count and id range. For each date, in one transaction, it:
+`ops.trim_nba_player_props` takes the manifest and works through its dates,
+oldest first. It skips dates inside the last 14 days and dates already
+trimmed. The cutoff moves at midnight ET, so to trim an exact range, pass a
+manifest holding only those dates. For each date, in one transaction,
+`ops.trim_nba_player_props_on`:
 
-1. refuses dates newer than 14 days
+1. refuses dates inside the last 14 days
 2. refuses if the live count or id range differs from the manifest
-3. writes that date's opening/closing rows
+3. writes that date's opening/closing rows, and refuses if there are none
 4. disables the append-only trigger, deletes the date, re-enables it
+
+A refusal stops the run. Earlier dates stay trimmed, and the bad date needs a
+look before anything newer is deleted.
 
 It commits per date, like `ops.collapse_player_prop_repeats`. Then
 `vacuum full public.nba_player_prop_odds`, because deletes alone don't lower
@@ -74,6 +81,28 @@ vacuum, and added 16 MB of lines (64,227 rows). Net, about 240 MB.
 After that, NBA should level off: a rolling two weeks of raw rows, plus the
 lines table.
 
+## Before the next trim (around 2027-01-06)
+
+These need a new migration, because 20261230000000 is already applied. Nothing
+reads `nba_player_prop_lines` yet.
+
+- **Stale opposing price.** `close_seen_at` covers both sides, but one side can
+  have been last seen at that line hours earlier. In 1,197 of the 64,227 saved
+  rows (1,189 FanDuel), the close is within 90 minutes of tip and one side's
+  price is older than that. Add a last-seen time per side, and backfill the
+  saved rows from the Parquet files.
+- **DraftKings over prices.** From 12-22, some come from a second market id
+  with no matching under: 934 of 4,306 closing cells from 12-22 to 12-27 pair
+  prices from two markets, against 1 of 31,859 through 12-14. Decide which
+  market the closing over should come from. FanDuel uses separate market ids
+  for ordinary pairs, so a plain same-market rule would be wrong there.
+- **Confirmed after tip.** A run last confirmed after `starts_at` can outrank
+  the real pregame close, and `close_seen_at` is then set to `starts_at`. No
+  archived row has this yet. Rank such a run by when it was first seen.
+- List the columns in the insert into `nba_player_prop_lines`, and add
+  `is_main_line` to the observed-close rule in the `provider_timestamp`
+  comment.
+
 ## Later
 
 - Schedule it: EventBridge, Lambda and S3 in Terraform, with a failure alarm.
@@ -81,10 +110,4 @@ lines table.
 - NFL: the exporter supports it; the lines table needs a shape for scorer
   markets, which have no line or side.
 - Settlement from box scores, when the player history view is built.
-- Before trimming dates from 2026-12-22 on: DraftKings began returning some
-  over prices under a second market id with no matching under (934 of 4,306
-  closing cells from 12-22 to 12-27 pair prices from two markets, against 1 of
-  31,859 through 12-14). Decide which market the closing over should come
-  from. FanDuel uses separate market ids for ordinary pairs, so a plain
-  same-market rule would be wrong there.
 - Lines can be rebuilt for any trimmed date from the Parquet files.

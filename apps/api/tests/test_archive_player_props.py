@@ -43,7 +43,7 @@ def run(source, out):
 
 
 def files(out):
-    return list(out.rglob("*.parquet"))
+    return [path for path in out.rglob("*") if path.suffix in (".parquet", ".partial")]
 
 
 def test_round_trip_keeps_every_row_type_and_null(tmp_path):
@@ -67,6 +67,7 @@ def test_round_trip_keeps_every_row_type_and_null(tmp_path):
     ([row(1), row(1)], "1 distinct ids"),
     ([row(1), row(2, day=date(2026, 12, 20))], "1 on the date"),
     ([row(1, decimal_odds="1.12345678")], "don't fit"),
+    ([row(1, decimal_odds="1e15")], "2026-12-21: Conversion Error"),
     ([row(1, name='"a\\\\b"')], "backslash"),
 ])
 def test_untrustworthy_rows_are_not_archived(tmp_path, rows, message):
@@ -78,7 +79,7 @@ def test_untrustworthy_rows_are_not_archived(tmp_path, rows, message):
 
 def test_a_missing_row_is_not_archived(tmp_path):
     with pytest.raises(archiver.ArchiveError, match="expected 3 rows, fetched 2"):
-        run(FakeSource([row(1), row(2)], counts=[3]), tmp_path)
+        run(FakeSource([row(1), row(2)], counts=[3, 3]), tmp_path)
     assert files(tmp_path) == []
 
 
@@ -86,6 +87,34 @@ def test_a_count_that_changes_mid_export_is_not_archived(tmp_path):
     with pytest.raises(archiver.ArchiveError, match="changed during"):
         run(FakeSource([row(1), row(2)], counts=[2, 3]), tmp_path)
     assert files(tmp_path) == []
+
+
+def test_a_failed_recount_leaves_no_file(tmp_path):
+    class Unreachable(FakeSource):
+        def count(self, day):
+            if self.pages_read:
+                raise archiver.ArchiveError("Supabase read failed")
+            return super().count(day)
+
+    with pytest.raises(archiver.ArchiveError, match="read failed"):
+        run(Unreachable([row(1)]), tmp_path)
+    assert files(tmp_path) == []
+
+
+def test_a_write_that_fails_partway_leaves_no_file(tmp_path, monkeypatch):
+    # The read-back finds a file that isn't the one being checked.
+    monkeypatch.setattr(archiver, "sql_string", lambda path, real=archiver.sql_string, calls=[]: (
+        calls.append(path) or real(path if len(calls) == 1 else path.with_suffix(".gone"))))
+    with pytest.raises(archiver.ArchiveError, match="2026-12-21: IO Error"):
+        run(FakeSource([row(1)]), tmp_path)
+    assert files(tmp_path) == []
+
+
+def test_a_column_name_that_is_not_plain_is_refused(tmp_path):
+    page = tmp_path / "page.csv"
+    page.write_text("id,na'me\n1,x\n")
+    with pytest.raises(archiver.ArchiveError, match="unexpected column names"):
+        archiver.csv_columns(page)
 
 
 @pytest.mark.parametrize("left_in_supabase, problems", [(3, 0), (0, 0), (1, 1)])
