@@ -37,19 +37,33 @@ Before each trim, sync the archive up, download it to a new folder, and run
 
 `nba_player_prop_lines`, one row per game date, matchup, player, market and
 book: opening line with over/under odds, closing line with over/under odds,
-and the provider timestamps for both. It stores no win/loss; grading compares
+and when each was seen, including the closing over and under separately. It
+stores no win/loss; grading compares
 a box score with whichever line the view needs.
 
 Usable rows follow the existing close rule: active, not stale, main line,
 `combo_check` null or passed, first seen before `starts_at`. The open is the
 line on the row first seen earliest. The close is the line on the row *last
-confirmed* latest, by `coalesce(last_provider_timestamp, provider_timestamp)`:
-a line that moves away and returns extends its original row, so ordering by
-`provider_timestamp` gave 175 of 82,918 cells the wrong close. Both prices
-come from that line, and a side never seen at it stays null.
+confirmed* latest before tip: a line that moves away and returns extends its
+original row, so ordering by `provider_timestamp` gave 175 of 82,918 cells the
+wrong close. A row confirmed at or after tip counts from when it was first
+seen, because its last pregame confirmation is lost. Both prices come from the
+closing line, and a side never seen at it stays null: 3,318 of 82,918 closes
+have no under and 128 have no over.
 
 Late capture matters: a "close" last seen hours before tip isn't a true
-close. Keep the timestamp so views can apply the 90-minute window.
+close, and one side can be much older than the other. In 1,197 of the first
+64,227 saved lines (1,189 FanDuel), the close is within 90 minutes of tip but
+one side's price is older than that. Views should apply the 90-minute window
+to `close_over_seen_at` and `close_under_seen_at` before pairing the prices.
+
+DraftKings prices are paired across market ids on purpose. From about 12-19 it
+lists a second, over-only market, and a sweep usually returns the over from
+one market or the other while the under stays put. Of 935 closes from 12-19 to
+12-27 that pair two markets, 889 had both sides last seen in the same sweep,
+and their implied odds add up to about 106.5%, against 106.8% for same-market
+pairs. Requiring one market would swap 790 of those overs for older ones,
+typically by an hour, and drop 145 unders.
 
 Measured on the archive: about 83k rows for 59 dates.
 
@@ -80,28 +94,6 @@ vacuum, and added 16 MB of lines (64,227 rows). Net, about 240 MB.
 
 After that, NBA should level off: a rolling two weeks of raw rows, plus the
 lines table.
-
-## Before the next trim (around 2027-01-06)
-
-These need a new migration, because 20261230000000 is already applied. Nothing
-reads `nba_player_prop_lines` yet.
-
-- **Stale opposing price.** `close_seen_at` covers both sides, but one side can
-  have been last seen at that line hours earlier. In 1,197 of the 64,227 saved
-  rows (1,189 FanDuel), the close is within 90 minutes of tip and one side's
-  price is older than that. Add a last-seen time per side, and backfill the
-  saved rows from the Parquet files.
-- **DraftKings over prices.** From 12-22, some come from a second market id
-  with no matching under: 934 of 4,306 closing cells from 12-22 to 12-27 pair
-  prices from two markets, against 1 of 31,859 through 12-14. Decide which
-  market the closing over should come from. FanDuel uses separate market ids
-  for ordinary pairs, so a plain same-market rule would be wrong there.
-- **Confirmed after tip.** A run last confirmed after `starts_at` can outrank
-  the real pregame close, and `close_seen_at` is then set to `starts_at`. No
-  archived row has this yet. Rank such a run by when it was first seen.
-- List the columns in the insert into `nba_player_prop_lines`, and add
-  `is_main_line` to the observed-close rule in the `provider_timestamp`
-  comment.
 
 ## Later
 

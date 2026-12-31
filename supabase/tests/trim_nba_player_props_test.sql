@@ -1,4 +1,4 @@
--- Run after 20261230000000_trim_nba_player_props.sql against a disposable
+-- Run after 20261231000000_fix_nba_player_prop_closing_lines.sql against a disposable
 -- PostgreSQL database. All fixture observations are rolled back.
 begin;
 
@@ -17,6 +17,7 @@ declare
         "provider_timestamp": "2020-01-01T17:00:00Z"
     }';
     bounce jsonb := base || '{"selection_name": "Karlo Matkovic", "selection_id": "bounce-over-13", "line": 13.5, "american_odds": -114}';
+    late jsonb := base || '{"selection_name": "Obi Toppin", "selection_id": "late-over-10", "line": 10.5, "american_odds": -110}';
     lowest bigint;
     highest bigint;
     saved public.nba_player_prop_lines;
@@ -38,11 +39,20 @@ begin
         bounce || '{"provider_timestamp": "2020-01-01T23:30:00Z"}',
         bounce || '{"selection_id": "bounce-under-13", "side": "under", "american_odds": -115, "provider_timestamp": "2020-01-01T23:30:00Z"}'
     ));
+    -- 10.5 early, then 11.5. A sweep after tip confirms 10.5 again, which says
+    -- nothing about the pregame close. The under stops being seen at 23:00.
+    perform public.append_nba_player_prop_odds(jsonb_build_array(
+        late,
+        late || '{"selection_id": "late-over-11", "line": 11.5, "american_odds": 105, "provider_timestamp": "2020-01-01T23:00:00Z"}',
+        late || '{"selection_id": "late-under-11", "side": "under", "line": 11.5, "american_odds": -125, "provider_timestamp": "2020-01-01T23:00:00Z"}',
+        late || '{"selection_id": "late-over-11", "line": 11.5, "american_odds": 105, "provider_timestamp": "2020-01-01T23:30:00Z"}',
+        late || '{"provider_timestamp": "2020-01-02T00:05:00Z"}'
+    ));
     select min(id), max(id) into lowest, highest
     from public.nba_player_prop_odds where game_date = '2020-01-01';
 
     begin
-        perform ops.trim_nba_player_props_on('2020-01-01', 8, lowest, highest);
+        perform ops.trim_nba_player_props_on('2020-01-01', 11, lowest, highest);
         assert false, 'a count that differs from the archive must be refused';
     exception when raise_exception then null;
     end;
@@ -53,10 +63,10 @@ begin
     exception when raise_exception then
         assert sqlerrm like '%inside the 14 days%', sqlerrm;
     end;
-    assert (select count(*) from public.nba_player_prop_odds where game_date = '2020-01-01') = 7,
+    assert (select count(*) from public.nba_player_prop_odds where game_date = '2020-01-01') = 10,
         'a refused trim must delete nothing';
 
-    assert ops.trim_nba_player_props_on('2020-01-01', 7, lowest, highest) = 7;
+    assert ops.trim_nba_player_props_on('2020-01-01', 10, lowest, highest) = 10;
     assert not exists (select 1 from public.nba_player_prop_odds where game_date = '2020-01-01');
 
     select * into strict saved from public.nba_player_prop_lines
@@ -65,12 +75,21 @@ begin
     assert (saved.close_line, saved.close_over_odds) = (19.5, 102);
     assert saved.close_under_odds is null, 'a side never seen at the closing line stays null';
     assert saved.close_seen_at = '2020-01-01T23:30:00Z';
+    assert saved.close_over_seen_at = '2020-01-01T23:30:00Z' and saved.close_under_seen_at is null;
 
     select * into strict saved from public.nba_player_prop_lines
     where game_date = '2020-01-01' and selection_name = 'Karlo Matkovic';
     assert (saved.close_line, saved.close_over_odds, saved.close_under_odds) = (13.5, -114, -115),
         'a line that bounces back must win over the one in between';
     assert saved.close_seen_at = '2020-01-01T23:30:00Z';
+
+    select * into strict saved from public.nba_player_prop_lines
+    where game_date = '2020-01-01' and selection_name = 'Obi Toppin';
+    assert (saved.close_line, saved.close_over_odds, saved.close_under_odds) = (11.5, 105, -125),
+        'a run confirmed after tip must not outrank the pregame close';
+    assert (saved.close_seen_at, saved.close_over_seen_at, saved.close_under_seen_at)
+        = ('2020-01-01T23:30:00Z'::timestamptz, '2020-01-01T23:30:00Z'::timestamptz, '2020-01-01T23:00:00Z'::timestamptz),
+        'each side keeps its own last-seen time';
 
     assert (select tgenabled from pg_trigger where tgname = 'nba_player_prop_odds_append_only') = 'O',
         'the append-only trigger must be back on';
