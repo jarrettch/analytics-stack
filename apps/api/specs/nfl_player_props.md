@@ -47,8 +47,16 @@ Verified live, 2026-09-19/20, `is_live=false&is_main_line=true`:
 | `player_rushing_yards` | 200 | true | line-based |
 | `player_passing_yards` | 93 | false | line-based |
 | `anytime_touchdown_scorer` | paginates | true | **scorer** |
+| `player_rushing_attempts` | 190 | false | line-based, added 2026-12-31 |
+| `player_passing_attempts` | 112 | false | line-based, added 2026-12-31 |
+| `player_passing_completions` | 112 | false | line-based, added 2026-12-31 |
+| `player_passing_touchdowns` | 116 | false | line-based, added 2026-12-31 |
 | `player_anytime_td` | — | — | **not a valid alias** |
 | `player_touchdowns` | 0 | false | valid alias, currently empty |
+
+The four markets added 2026-12-31 have no stored history before that date. A
+full nine-market sweep that evening took 18 requests and 91 seconds, with every
+row accepted. `player_receiving_targets` is a valid alias but returned no rows.
 
 ### Two market shapes, two normalization paths
 
@@ -402,7 +410,7 @@ of this spec specified exactly that and was wrong.
   starts when headers are absent.
 - **Honor 429 and `Retry-After`**, with bounded backoff.
 - **Count retries against the budget.** A retried request is a request.
-- **The cron endpoint's HTTP timeout must exceed the worst-case sweep.** Five
+- **The cron endpoint's HTTP timeout must exceed the worst-case sweep.** Nine
   markets, several pages each, at 5s spacing plus retries is minutes, not
   seconds. The existing workflows use `--max-time 120`; props need more.
 

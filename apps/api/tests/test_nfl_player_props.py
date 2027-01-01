@@ -78,8 +78,8 @@ def test_complete_sweep_has_one_atomic_write_and_shared_id(collector):
     result = collect()
     assert result["success"]
     assert result["games_selected"] == result["games_persisted"] == 1
-    assert result["rows_inserted"] == result["markets_requested"] == result["pages_fetched"] == 5
-    assert result["markets_completed"] == 5
+    assert result["rows_inserted"] == result["markets_requested"] == result["pages_fetched"] == len(props.MARKETS)
+    assert result["markets_completed"] == len(props.MARKETS)
     collector[1].assert_called_once()
     rows = collector[1].call_args.args[0]
     assert {r["collection_id"] for r in rows} == {"run-123-nfl"}
@@ -89,6 +89,18 @@ def test_complete_sweep_has_one_atomic_write_and_shared_id(collector):
     assert rows[-1]["side"] is rows[-1]["line"] is None
     assert rows[0]["selection_name"] == "Test Player"
     assert rows[0]["implied_probability"] == 0.5238
+
+
+@pytest.mark.parametrize("market", [
+    "player_rushing_attempts", "player_passing_attempts",
+    "player_passing_completions", "player_passing_touchdowns",
+])
+def test_volume_and_passing_td_markets_are_collected_as_lines(collector, market):
+    collect()
+    row = next(r for r in collector[1].call_args.args[0] if r["market_type"] == market)
+    assert row["market_shape"] == "line"
+    assert row["selection_name"] == "Test Player"
+    assert (row["side"], row["line"]) == ("over", 4.5)
 
 
 @pytest.mark.parametrize("selection,player,side", [
@@ -156,7 +168,7 @@ def test_schedule_outage_during_identity_resolution_prevents_insert(collector, m
 def test_ambiguous_schedule_identity_prevents_insert(collector):
     collector[0].append(event(KICKOFF + timedelta(days=1)))
     result = collect()
-    assert not result["success"] and result["rows_rejected"] == 5
+    assert not result["success"] and result["rows_rejected"] == len(props.MARKETS)
     collector[1].assert_not_called()
 
 
@@ -248,7 +260,7 @@ def test_bad_future_rows_do_not_erase_selected_close(collector, monkeypatch, cha
     result = collect()
     assert result["success"] and result["sweep_complete"]
     assert result["rows_skipped"] == 1 and result["rows_rejected"] == 0
-    assert result["rows_inserted"] == 6 and result["games_persisted"] == 2
+    assert result["rows_inserted"] == len(props.MARKETS) + 1 and result["games_persisted"] == 2
 
 
 def test_earlier_game_post_kickoff_rows_do_not_erase_later_close(collector, monkeypatch):
@@ -265,8 +277,8 @@ def test_earlier_game_post_kickoff_rows_do_not_erase_later_close(collector, monk
     monkeypatch.setattr(props, "fetch_sharp_odds", fetch)
     result = collect()
     assert result["success"] and result["games_selected"] == 1
-    assert result["rows_skipped"] == 5 and result["rows_rejected"] == 0
-    assert result["rows_inserted"] == 5 and result["games_persisted"] == 1
+    assert result["rows_skipped"] == len(props.MARKETS) and result["rows_rejected"] == 0
+    assert result["rows_inserted"] == len(props.MARKETS) and result["games_persisted"] == 1
     assert all(r["matchup_key"] == "MIN@CHI" for r in collector[1].call_args.args[0])
 
 
@@ -278,7 +290,7 @@ def test_unknown_matchup_cannot_be_skipped_based_on_provider_date(collector, mon
     monkeypatch.setattr(props, "fetch_sharp_odds", fetch)
     result = collect()
     assert not result["success"]
-    assert result["rows_rejected"] == 5 and result["rows_skipped"] == 0
+    assert result["rows_rejected"] == len(props.MARKETS) and result["rows_skipped"] == 0
     assert result["unmapped_teams"] == ["Unmapped Team"]
     collector[1].assert_not_called()
 
@@ -306,7 +318,7 @@ def test_incidental_schedule_failure_is_fetched_once_per_date(collector, monkeyp
     monkeypatch.setattr(props, "fetch_sharp_odds", fetch)
     result = collect()
     assert result["success"] and result["schedule_ok"]
-    assert result["rows_skipped"] == 500 and result["rows_inserted"] == 5
+    assert result["rows_skipped"] == 100 * len(props.MARKETS) and result["rows_inserted"] == len(props.MARKETS)
     queried_dates = [call.args[0] for call in lookup.await_args_list]
     assert queried_dates.count(failed_date) == 1
     assert len(queried_dates) == len(set(queried_dates))
@@ -346,7 +358,7 @@ def test_persistence_failure_and_replay_counts(collector):
     assert not result["success"] and not result["persistence_ok"]
     collector[1].side_effect = lambda rows: 0
     result = collect()
-    assert result["success"] and result["rows_deduplicated"] == 5
+    assert result["success"] and result["rows_deduplicated"] == len(props.MARKETS)
 
 
 def test_rpc_uses_one_call_for_large_collection(monkeypatch):
