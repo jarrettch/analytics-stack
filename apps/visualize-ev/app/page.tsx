@@ -14,7 +14,7 @@ import {
   passesCollegeFilters,
   updateCollegeFilters,
 } from "@repo/ui";
-import { Activity, ClipboardList, Crosshair, Swords } from "lucide-react";
+import { Activity, ClipboardList, Crosshair, LayoutGrid, Swords } from "lucide-react";
 
 const FALLBACK_VISIBLE_SPORTS: Sport[] = ["mlb", "wnba"];
 
@@ -231,6 +231,13 @@ export default function Home() {
             >
               <Swords className="size-3" />
               UFC
+            </Link>
+            <Link
+              href="/markets"
+              className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground transition-colors hover:text-foreground"
+            >
+              <LayoutGrid className="size-3" />
+              Markets
             </Link>
             <span className="hidden min-w-36 text-right font-mono text-[11px] tabular-nums text-muted-foreground sm:inline">
               {now

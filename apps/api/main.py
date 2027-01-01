@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from routers import (
+    markets,
     mlb,
     mlb_pitcher_k_board,
     nba,
@@ -32,11 +33,23 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Analytics Stack API", lifespan=lifespan)
 
 # Use the Env Var suggestion from your notes
-origins = os.getenv("ALLOWED_ORIGINS", "http://localhost:3001,http://localhost:3002,http://localhost:3003,https://analytics-stack-visualize-nyyuclcon-jarrettchs-projects.vercel.app,https://www.visualize-ev.gg,https://analytics-stack-visualize-ev.vercel.app").split(",")
+_allowed_origins_env = os.getenv("ALLOWED_ORIGINS")
+_is_render = bool(os.getenv("RENDER"))
+origins = (
+    _allowed_origins_env
+    or "http://localhost:3001,http://localhost:3002,http://localhost:3003,https://analytics-stack-visualize-nyyuclcon-jarrettchs-projects.vercel.app,https://www.visualize-ev.gg,https://analytics-stack-visualize-ev.vercel.app"
+).split(",")
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
+    # Local dev only (never on Render, and disabled whenever ALLOWED_ORIGINS is set):
+    # allow localhost and LAN IPs on any port so bumped Next.js ports and Network URLs work.
+    allow_origin_regex=(
+        None
+        if (_allowed_origins_env or _is_render)
+        else r"^https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)(:\d+)?$"
+    ),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -55,6 +68,7 @@ app.include_router(nfl_props_page.router)
 app.include_router(ncaaf.router)
 app.include_router(ncaab.router)
 app.include_router(ufc.router)
+app.include_router(markets.router)
 app.include_router(usage.router)
 
 
