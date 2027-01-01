@@ -59,7 +59,7 @@ to the API request time. A rerun can capture changed prices under the same
 selection. Readers must use provider and capture timestamps when choosing an
 observation, rather than `DISTINCT` on collection and selection alone.
 
-A qualifying run fetches five markets from both books, including all upcoming
+A qualifying run fetches nine markets from both books, including all upcoming
 games returned. It resolves each game against ESPN, validates every row, and
 sends the accepted rows in one database transaction. Provider timestamps,
 inactive prices, and stale-price flags are retained. The provider's start time

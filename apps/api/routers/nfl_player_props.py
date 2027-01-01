@@ -18,7 +18,9 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/nfl", tags=["NFL"])
 MARKETS = (
     "player_receptions", "player_receiving_yards", "player_rushing_yards",
-    "player_passing_yards", "anytime_touchdown_scorer",
+    "player_passing_yards", "player_rushing_attempts", "player_passing_attempts",
+    "player_passing_completions", "player_passing_touchdowns",
+    "anytime_touchdown_scorer",
 )
 SWEEP_GUARD = timedelta(minutes=10)
 ELIGIBILITY_WINDOW = timedelta(minutes=90)
