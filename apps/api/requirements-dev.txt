@@ -1,3 +1,6 @@
 -r requirements.txt
 pytest
-duckdb
+# For the props archive script; keep DuckDB at the version it pins.
+boto3
+duckdb==2.0.1
+psycopg[binary]
