@@ -145,11 +145,16 @@ function GameChart({ row, mode }: { row: NflPropRow; mode: NflPropMode }) {
         <div className="pointer-events-none absolute inset-x-0 border-t-2 border-dashed border-primary/80" style={{ bottom: at(line) - 1 }} />
       </div>
       <div className="flex pt-1 text-center font-mono text-xs leading-4 text-muted-foreground">
-        {row.games.map((game) => (
+        {row.games.map((game, index) => (
           <div key={game.date} className="min-w-0 flex-1">
             <div>{weekShort(game)}</div>
             <div className="max-sm:text-[10px]">{game.home ? "" : "@"}{game.opponent}</div>
-            {hasCloses(row) && <div className="text-foreground max-sm:text-[10px]">{game.close ?? "–"}</div>}
+            {/* On phones a line like 222.5 is wider than its column, so every other one drops a row. */}
+            {hasCloses(row) && (
+              <div className={cn("whitespace-nowrap text-foreground max-sm:text-[10px]", index % 2 === 1 && "max-sm:mt-3.5")}>
+                <span className="max-sm:-mx-3">{game.close ?? "–"}</span>
+              </div>
+            )}
           </div>
         ))}
       </div>
