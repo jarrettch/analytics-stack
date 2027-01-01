@@ -1,0 +1,328 @@
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import datetime
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from fastapi import HTTPException
+
+from routers import markets
+from routers.utils import UTC, Cache, UpstreamCache
+
+
+def _poly_event(
+    *,
+    slug: str = "nfl-bal-cin-2027-01-01",
+    title: str = "Ravens vs. Bengals",
+    volume: float = 2_707_525.0,
+    volume24hr: float = 2_615_888.0,
+    open_interest: float = 2_322_545.0,
+    live: bool = True,
+    ended: bool = False,
+    closed: bool = False,
+    ml_prices: list[str] | None = None,
+    ml_change: float | None = 0.14,
+) -> dict:
+    return {
+        "id": "1583841",
+        "slug": slug,
+        "title": title,
+        "volume": volume,
+        "volume24hr": volume24hr,
+        "openInterest": open_interest,
+        "liquidity": 2_859_050.95,
+        "live": live,
+        "ended": ended,
+        "closed": closed,
+        "score": "24-23",
+        "period": "Q3",
+        "startTime": "2027-01-01T01:15:00Z",
+        "markets": [
+            {
+                "id": "m-ml",
+                "question": title,
+                "sportsMarketType": "moneyline",
+                "volumeNum": 1_665_569.0,
+                "volume24hr": 1_625_597.0,
+                "outcomes": json.dumps(["Ravens", "Bengals"]),
+                "outcomePrices": json.dumps(ml_prices or ["0.305", "0.695"]),
+                "oneDayPriceChange": ml_change,
+            },
+            {
+                "id": "m-sp",
+                "question": "Spread: Bengals (-10.5)",
+                "groupItemTitle": "Bengals -10.5",
+                "sportsMarketType": "spreads",
+                "volumeNum": 167_997.0,
+                "volume24hr": 160_000.0,
+                "outcomes": json.dumps(["Bengals", "Ravens"]),
+                "outcomePrices": json.dumps(["0.125", "0.875"]),
+                "oneDayPriceChange": -0.4,
+            },
+            {
+                "id": "m-q1",
+                "question": "Q1 Spread",
+                "sportsMarketType": "q1_spreads",
+                "volumeNum": 10_620.0,
+                "volume24hr": 10_324.0,
+                "outcomes": json.dumps(["Bengals", "Ravens"]),
+                "outcomePrices": json.dumps(["0.55", "0.45"]),
+                "oneDayPriceChange": None,
+            },
+            {
+                "id": "m-dust",
+                "question": "Zero vol prop",
+                "sportsMarketType": "passing_yards",
+                "volumeNum": 0.0,
+                "volume24hr": 0.0,
+                "outcomes": json.dumps(["Over", "Under"]),
+                "outcomePrices": json.dumps(["0.5", "0.5"]),
+            },
+        ],
+    }
+
+
+def _kalshi_game_event(
+    *,
+    event_ticker: str = "KXNFLGAME-26DEC31BALCIN",
+    title: str = "Baltimore vs Cincinnati",
+    sub_title: str = "BAL vs CIN (Dec 31)",
+    exp: str = "2027-01-01T04:15:00Z",
+    status: str = "active",
+) -> dict:
+    return {
+        "event_ticker": event_ticker,
+        "title": title,
+        "sub_title": sub_title,
+        "markets": [
+            {
+                "ticker": f"{event_ticker}-CIN",
+                "title": "Cincinnati wins",
+                "yes_sub_title": "Cincinnati",
+                "status": status,
+                "volume_fp": "7719822.35",
+                "volume_24h_fp": "6189359.36",
+                "open_interest_fp": "4873845.23",
+                "last_price_dollars": "0.6100",
+                "previous_price_dollars": "0.8400",
+                "expected_expiration_time": exp,
+            },
+            {
+                "ticker": f"{event_ticker}-BAL",
+                "title": "Baltimore wins",
+                "yes_sub_title": "Baltimore",
+                "status": status,
+                "volume_fp": "16276249.01",
+                "volume_24h_fp": "15385601.42",
+                "open_interest_fp": "8395606.16",
+                "last_price_dollars": "0.4000",
+                "previous_price_dollars": "0.1700",
+                "expected_expiration_time": exp,
+            },
+        ],
+    }
+
+
+# --- Polymarket normalization -----------------------------------------------
+
+
+def test_polymarket_normalizes_favorite_and_flips_delta_for_second_outcome():
+    nfl = markets.LEAGUE_BY_ID["nfl"]
+    # Outcome 0 (Ravens) moved +0.14; Bengals (outcome 1) is the favorite at 0.695 -> delta -0.14.
+    game = markets.normalize_polymarket_event(_poly_event(), nfl)
+    assert game is not None
+    assert game["shortLabel"] == "BAL @ CIN"
+    assert game["status"] == "live"
+    assert game["favorite"]["name"] == "Bengals"
+    assert game["favorite"]["price"] == pytest.approx(0.695)
+    assert game["favorite"]["priceChange24h"] == pytest.approx(-0.14)
+    assert game["outcomes"][0]["priceChange24h"] == pytest.approx(0.14)
+
+
+def test_polymarket_marks_ended_even_when_closed_false():
+    nfl = markets.LEAGUE_BY_ID["nfl"]
+    game = markets.normalize_polymarket_event(_poly_event(live=False, ended=True, closed=False), nfl)
+    assert game is not None
+    assert game["status"] == "ended"
+
+
+def test_polymarket_drops_zero_volume_events():
+    nfl = markets.LEAGUE_BY_ID["nfl"]
+    game = markets.normalize_polymarket_event(_poly_event(volume=0, volume24hr=0, open_interest=0), nfl)
+    assert game is None
+
+
+def test_polymarket_game_detail_groups_categories_and_drops_dust():
+    nfl = markets.LEAGUE_BY_ID["nfl"]
+    detail = markets.normalize_polymarket_game_detail(_poly_event(), nfl)
+    cat_ids = [c["id"] for c in detail["categories"]]
+    assert cat_ids == ["moneyline", "spreads", "periods"]
+    # Zero-volume prop was excluded.
+    assert "props" not in cat_ids
+    assert detail["unit"] == "usd"
+
+
+# --- Kalshi normalization ---------------------------------------------------
+
+
+def test_kalshi_event_suffix_extracts_shared_game_key():
+    assert markets.kalshi_event_suffix("KXNFLGAME-26DEC31BALCIN") == "26DEC31BALCIN"
+    assert markets.kalshi_event_suffix("KXNFLRECYDS-26DEC31BALCIN") == "26DEC31BALCIN"
+
+
+def test_kalshi_normalizes_two_sided_game_and_detects_live_status():
+    nfl = markets.LEAGUE_BY_ID["nfl"]
+    # Exp is 04:15Z -> estimated start is 01:15Z -> 03:20Z is live.
+    now = datetime(2027, 1, 1, 3, 20, tzinfo=UTC)
+    game = markets.normalize_kalshi_event(_kalshi_game_event(), nfl, now=now)
+    assert game is not None
+    assert game["id"] == "26DEC31BALCIN"
+    assert game["shortLabel"] == "BAL vs CIN"
+    assert game["status"] == "live"
+    assert game["volume"] == pytest.approx(23_996_071.36)
+    assert game["volume24h"] == pytest.approx(21_574_960.78)
+    assert game["openInterest"] == pytest.approx(13_269_451.39)
+    assert game["favorite"]["name"] == "Cincinnati"
+    assert game["favorite"]["price"] == pytest.approx(0.61)
+    assert game["favorite"]["priceChange24h"] == pytest.approx(-0.23)
+
+
+def test_kalshi_detects_upcoming_and_ended_states():
+    nfl = markets.LEAGUE_BY_ID["nfl"]
+    before = datetime(2027, 1, 1, 0, 30, tzinfo=UTC)
+    upcoming = markets.normalize_kalshi_event(_kalshi_game_event(), nfl, now=before)
+    assert upcoming is not None
+    assert upcoming["status"] == "upcoming"
+
+    settled = markets.normalize_kalshi_event(_kalshi_game_event(status="settled"), nfl, now=before)
+    assert settled is not None
+    assert settled["status"] == "ended"
+
+
+def test_kalshi_drilldown_combines_game_spread_and_props():
+    nfl = markets.LEAGUE_BY_ID["nfl"]
+    now = datetime(2027, 1, 1, 3, 20, tzinfo=UTC)
+    rec_event = {
+        "event_ticker": "KXNFLRECYDS-26DEC31BALCIN",
+        "title": "Baltimore vs Cincinnati: Receiving Yards",
+        "markets": [
+            {
+                "ticker": "KXNFLRECYDS-26DEC31BALCIN-CINJCHASE1-90",
+                "yes_sub_title": "Ja'Marr Chase: 90+",
+                "status": "active",
+                "volume_fp": "94701.00",
+                "volume_24h_fp": "90000.00",
+                "open_interest_fp": "70000.00",
+                "last_price_dollars": "0.5800",
+                "previous_price_dollars": "0.5000",
+            },
+            {
+                "ticker": "KXNFLRECYDS-26DEC31BALCIN-DUST",
+                "yes_sub_title": "Backup: 150+",
+                "status": "active",
+                "volume_fp": "0.00",
+                "volume_24h_fp": "0.00",
+                "open_interest_fp": "0.00",
+                "last_price_dollars": "0.0100",
+                "previous_price_dollars": "0.0100",
+            },
+        ],
+    }
+    detail = markets.normalize_kalshi_game_detail(
+        nfl,
+        "26DEC31BALCIN",
+        [
+            ("KXNFLGAME", "Moneyline", _kalshi_game_event()),
+            ("KXNFLRECYDS", "Receiving Yards", rec_event),
+        ],
+        now=now,
+    )
+    assert detail["unit"] == "contracts"
+    assert [c["label"] for c in detail["categories"]] == ["Moneyline", "Receiving Yards"]
+    assert len(detail["categories"][1]["markets"]) == 1
+    assert detail["categories"][1]["markets"][0]["label"] == "Ja'Marr Chase: 90+"
+
+
+# --- Route behavior & resilience --------------------------------------------
+
+
+def test_kalshi_is_gated_off_by_default(monkeypatch):
+    monkeypatch.delenv("ENABLE_KALSHI_MARKETS", raising=False)
+    assert markets.kalshi_enabled() is False
+    assert markets.available_venues() == ["polymarket"]
+
+    with pytest.raises(HTTPException) as treemap_exc:
+        asyncio.run(markets.get_markets_treemap(venue="kalshi"))
+    assert treemap_exc.value.status_code == 403
+
+    with pytest.raises(HTTPException) as detail_exc:
+        asyncio.run(markets.get_market_game_detail("kalshi", "nfl", "26DEC31BALCIN"))
+    assert detail_exc.value.status_code == 403
+
+
+def test_kalshi_treemap_survives_partial_league_failure(monkeypatch):
+    monkeypatch.setenv("ENABLE_KALSHI_MARKETS", "true")
+    fresh_cache = Cache({"poly_sports": 3600, "treemap_kalshi": 60, "treemap_polymarket": 60})
+
+    async def fake_get(url, params=None, timeout=None):
+        series = (params or {}).get("series_ticker")
+        resp = MagicMock()
+        if series == "KXNFLGAME":
+            resp.raise_for_status = MagicMock()
+            resp.json = MagicMock(return_value={"events": [_kalshi_game_event()]})
+            return resp
+        if series == "KXNBAGAME":
+            raise RuntimeError("upstream timeout")
+        resp.raise_for_status = MagicMock()
+        resp.json = MagicMock(return_value={"events": []})
+        return resp
+
+    client = MagicMock()
+    client.get = AsyncMock(side_effect=fake_get)
+
+    with patch.object(markets, "cache", fresh_cache), patch.object(markets, "get_http_client", return_value=client):
+        result = asyncio.run(markets.get_markets_treemap(venue="kalshi"))
+
+    assert result["venue"] == "kalshi"
+    assert result["availableVenues"] == ["polymarket", "kalshi"]
+    assert result["unit"] == "contracts"
+    assert len(result["leagues"]) == 1
+    assert result["leagues"][0]["id"] == "nfl"
+    assert any("NBA" in err for err in result["errors"])
+
+
+def test_game_detail_rejects_bad_league_or_id(monkeypatch):
+    monkeypatch.setenv("ENABLE_KALSHI_MARKETS", "true")
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(markets.get_market_game_detail("kalshi", "bogus", "26DEC31BALCIN"))
+    assert exc_info.value.status_code == 404
+
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(markets.get_market_game_detail("kalshi", "nfl", "../etc/passwd"))
+    assert exc_info.value.status_code == 400
+
+
+def test_kalshi_drilldown_endpoint_ignores_404_optional_series(monkeypatch):
+    monkeypatch.setenv("ENABLE_KALSHI_MARKETS", "true")
+    fresh_detail_cache = UpstreamCache(ttl=30, retention=1800)
+
+    async def fake_get(url, params=None, timeout=None):
+        resp = MagicMock()
+        if url.endswith("/events/KXNFLGAME-26DEC31BALCIN"):
+            resp.status_code = 200
+            resp.raise_for_status = MagicMock()
+            resp.json = MagicMock(return_value={"event": _kalshi_game_event()})
+            return resp
+        resp.status_code = 404
+        return resp
+
+    client = MagicMock()
+    client.get = AsyncMock(side_effect=fake_get)
+
+    with patch.object(markets, "game_detail_cache", fresh_detail_cache), patch.object(markets, "get_http_client", return_value=client):
+        detail = asyncio.run(markets.get_market_game_detail("kalshi", "nfl", "26DEC31BALCIN"))
+
+    assert detail["title"] == "Baltimore vs Cincinnati"
+    assert [c["label"] for c in detail["categories"]] == ["Moneyline"]

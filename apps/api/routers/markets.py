@@ -1,0 +1,841 @@
+"""Prediction market game-volume treemap feeds for Kalshi and Polymarket.
+
+Both exchanges expose unauthenticated public read APIs with different units:
+- Polymarket Gamma API reports USD volume on a single multi-outcome event.
+- Kalshi Trade API v2 reports contract counts ($1 notional payout) across
+  separate binary team-win markets, and links spreads/totals/player props via
+  a shared event-ticker suffix (e.g. 26DEC31BALCIN).
+
+Keep venues separated at the API boundary so the frontend never sums USD and
+contracts into one misleading number.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import re
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Query
+
+from .utils import UTC, Cache, UpstreamCache, get_http_client
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/markets", tags=["Markets"])
+
+POLYMARKET_GAMMA_BASE = "https://gamma-api.polymarket.com"
+KALSHI_READ_BASE = "https://external-api-read.kalshi.com/trade-api/v2"
+
+Venue = Literal["kalshi", "polymarket"]
+
+# Kalshi sets expected_expiration_time to roughly start + 3h across US team sports.
+KALSHI_GAME_DURATION = timedelta(hours=3)
+KALSHI_LIVE_GRACE = timedelta(hours=1, minutes=30)
+
+# Maximum games per league pulled on the overview treemap.
+LEAGUE_GAME_LIMIT = 40
+# Minimum volume/OI required to appear as a treemap tile.
+MIN_TILE_VALUE = 1.0
+
+
+def kalshi_enabled() -> bool:
+    """Kalshi's Developer Agreement and Data ToS restrict redistribution; off by default."""
+    return os.getenv("ENABLE_KALSHI_MARKETS", "").strip().lower() in {"1", "true", "yes"}
+
+
+def available_venues() -> list[Venue]:
+    return ["polymarket", "kalshi"] if kalshi_enabled() else ["polymarket"]
+
+
+@dataclass(frozen=True)
+class LeagueConfig:
+    id: str
+    label: str
+    polymarket_sport: str
+    kalshi_game_series: str
+    kalshi_drilldown_series: tuple[tuple[str, str], ...]
+
+
+LEAGUES: tuple[LeagueConfig, ...] = (
+    LeagueConfig(
+        id="nfl",
+        label="NFL",
+        polymarket_sport="nfl",
+        kalshi_game_series="KXNFLGAME",
+        kalshi_drilldown_series=(
+            ("KXNFLGAME", "Moneyline"),
+            ("KXNFLSPREAD", "Spreads"),
+            ("KXNFLTOTAL", "Totals"),
+            ("KXNFLPASSYDS", "Passing Yards"),
+            ("KXNFLRUSHYDS", "Rushing Yards"),
+            ("KXNFLRECYDS", "Receiving Yards"),
+            ("KXNFLREC", "Receptions"),
+            ("KXNFLANYTD", "Anytime TD"),
+        ),
+    ),
+    LeagueConfig(
+        id="nba",
+        label="NBA",
+        polymarket_sport="nba",
+        kalshi_game_series="KXNBAGAME",
+        kalshi_drilldown_series=(
+            ("KXNBAGAME", "Moneyline"),
+            ("KXNBASPREAD", "Spreads"),
+            ("KXNBATOTAL", "Totals"),
+            ("KXNBAPTS", "Points"),
+            ("KXNBAREB", "Rebounds"),
+            ("KXNBAAST", "Assists"),
+            ("KXNBA3PT", "Made 3s"),
+            ("KXNBAPRA", "Pts+Reb+Ast"),
+        ),
+    ),
+    LeagueConfig(
+        id="nhl",
+        label="NHL",
+        polymarket_sport="nhl",
+        kalshi_game_series="KXNHLGAME",
+        kalshi_drilldown_series=(
+            ("KXNHLGAME", "Moneyline"),
+            ("KXNHLSPREAD", "Spreads"),
+            ("KXNHLTOTAL", "Totals"),
+        ),
+    ),
+    LeagueConfig(
+        id="cfb",
+        label="CFB",
+        polymarket_sport="cfb",
+        kalshi_game_series="KXNCAAFGAME",
+        kalshi_drilldown_series=(
+            ("KXNCAAFGAME", "Moneyline"),
+            ("KXNCAAFSPREAD", "Spreads"),
+            ("KXNCAAFTOTAL", "Totals"),
+        ),
+    ),
+    LeagueConfig(
+        id="cbb",
+        label="CBB",
+        polymarket_sport="cbb",
+        kalshi_game_series="KXNCAAMBGAME",
+        kalshi_drilldown_series=(
+            ("KXNCAAMBGAME", "Moneyline"),
+            ("KXNCAAMBSPREAD", "Spreads"),
+            ("KXNCAAMBTOTAL", "Totals"),
+        ),
+    ),
+    LeagueConfig(
+        id="mlb",
+        label="MLB",
+        polymarket_sport="mlb",
+        kalshi_game_series="KXMLBGAME",
+        kalshi_drilldown_series=(
+            ("KXMLBGAME", "Moneyline"),
+            ("KXMLBSPREAD", "Spreads"),
+            ("KXMLBTOTAL", "Totals"),
+        ),
+    ),
+    LeagueConfig(
+        id="wnba",
+        label="WNBA",
+        polymarket_sport="wnba",
+        kalshi_game_series="KXWNBAGAME",
+        kalshi_drilldown_series=(
+            ("KXWNBAGAME", "Moneyline"),
+            ("KXWNBASPREAD", "Spreads"),
+            ("KXWNBATOTAL", "Totals"),
+        ),
+    ),
+    LeagueConfig(
+        id="ufc",
+        label="UFC",
+        polymarket_sport="ufc",
+        kalshi_game_series="KXUFCFIGHT",
+        kalshi_drilldown_series=(("KXUFCFIGHT", "Moneyline"),),
+    ),
+)
+
+LEAGUE_BY_ID: dict[str, LeagueConfig] = {cfg.id: cfg for cfg in LEAGUES}
+
+# Category buckets for Polymarket's sportsMarketType values.
+_POLY_CATEGORY_MAP: dict[str, tuple[str, str]] = {
+    "moneyline": ("moneyline", "Moneyline"),
+    "spreads": ("spreads", "Spreads"),
+    "totals": ("totals", "Totals"),
+    "team_totals": ("team_totals", "Team Totals"),
+    "points": ("props", "Player Props"),
+    "rebounds": ("props", "Player Props"),
+    "assists": ("props", "Player Props"),
+    "threes": ("props", "Player Props"),
+    "blocks": ("props", "Player Props"),
+    "steals": ("props", "Player Props"),
+    "passing_yards": ("props", "Player Props"),
+    "rushing_yards": ("props", "Player Props"),
+    "receiving_yards": ("props", "Player Props"),
+    "receptions": ("props", "Player Props"),
+    "anytime_touchdowns": ("props", "Player Props"),
+    "first_touchdowns": ("props", "Player Props"),
+    "touchdowns": ("props", "Player Props"),
+}
+
+_PERIOD_PREFIXES = ("q1_", "q2_", "q3_", "q4_", "first_half_", "second_half_")
+
+cache = Cache({
+    "poly_sports": 3600,
+    "treemap_kalshi": 60,
+    "treemap_polymarket": 60,
+})
+game_detail_cache = UpstreamCache(ttl=30, retention=1800)
+
+
+# --- parsing helpers --------------------------------------------------------
+
+
+def _to_float(value, default: float = 0.0) -> float:
+    if value is None or value == "":
+        return default
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return default
+    return num if num == num else default  # reject NaN
+
+
+def _to_optional_float(value) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    return num if num == num else None
+
+
+def _parse_json_list(value) -> list:
+    if isinstance(value, list):
+        return value
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+            return parsed if isinstance(parsed, list) else []
+        except json.JSONDecodeError:
+            return []
+    return []
+
+
+def _parse_iso(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+def _round2(value: float) -> float:
+    return round(value, 2)
+
+
+def _round4(value: float | None) -> float | None:
+    return round(value, 4) if value is not None else None
+
+
+# --- Polymarket normalization -----------------------------------------------
+
+
+def _poly_category(market_type: str | None) -> tuple[str, str]:
+    key = (market_type or "").strip().lower()
+    if key in _POLY_CATEGORY_MAP:
+        return _POLY_CATEGORY_MAP[key]
+    if key.startswith(_PERIOD_PREFIXES):
+        return ("periods", "Halves & Quarters")
+    if "prop" in key or "player" in key:
+        return ("props", "Player Props")
+    return ("other", "Other")
+
+
+def _poly_short_label(slug: str, title: str) -> str:
+    # Slugs look like "nfl-bal-cin-2027-01-01" or "nba-mia-okc-2026-12-31".
+    match = re.match(r"^[a-z]+-([a-z0-9]+)-([a-z0-9]+)-\d{4}-\d{2}-\d{2}$", slug or "")
+    if match:
+        away, home = match.group(1).upper(), match.group(2).upper()
+        if len(away) <= 5 and len(home) <= 5:
+            return f"{away} @ {home}"
+    return title
+
+
+def _poly_event_status(event: dict) -> Literal["live", "upcoming", "ended"]:
+    if event.get("ended") or event.get("closed"):
+        return "ended"
+    if event.get("live"):
+        return "live"
+    return "upcoming"
+
+
+def _poly_extract_outcomes(market: dict | None) -> tuple[list[dict], dict | None]:
+    if not market:
+        return [], None
+    names = _parse_json_list(market.get("outcomes"))
+    prices = [_to_optional_float(p) for p in _parse_json_list(market.get("outcomePrices"))]
+    change_0 = _to_optional_float(market.get("oneDayPriceChange"))
+    mkt_vol = _to_float(market.get("volumeNum") if market.get("volumeNum") is not None else market.get("volume"))
+    mkt_vol24 = _to_float(market.get("volume24hr"))
+
+    outcomes: list[dict] = []
+    for idx, name in enumerate(names):
+        price = prices[idx] if idx < len(prices) else None
+        # Gamma's oneDayPriceChange tracks outcome[0]; flip sign for outcome[1] in 2-way markets.
+        delta: float | None = None
+        if change_0 is not None:
+            if idx == 0:
+                delta = change_0
+            elif idx == 1 and len(names) == 2:
+                delta = -change_0
+        outcomes.append({
+            "name": str(name),
+            "price": _round4(price),
+            "priceChange24h": _round4(delta),
+            "volume": _round2(mkt_vol) if idx == 0 else None,
+            "volume24h": _round2(mkt_vol24) if idx == 0 else None,
+        })
+
+    priced = [o for o in outcomes if o["price"] is not None]
+    favorite = max(priced, key=lambda o: o["price"]) if priced else None
+    return outcomes, favorite
+
+
+def normalize_polymarket_event(event: dict, league: LeagueConfig) -> dict | None:
+    volume = _to_float(event.get("volume"))
+    volume24h = _to_float(event.get("volume24hr"))
+    open_interest = _to_float(event.get("openInterest"))
+    liquidity = _to_optional_float(event.get("liquidity"))
+
+    if max(volume, volume24h, open_interest) < MIN_TILE_VALUE:
+        return None
+
+    markets = event.get("markets") or []
+    moneyline = next(
+        (m for m in markets if (m.get("sportsMarketType") or "").lower() == "moneyline"),
+        markets[0] if markets else None,
+    )
+    outcomes, favorite = _poly_extract_outcomes(moneyline)
+
+    slug = str(event.get("slug") or event.get("id") or "")
+    title = str(event.get("title") or slug)
+    return {
+        "id": slug,
+        "eventKey": slug,
+        "league": league.id,
+        "title": title,
+        "shortLabel": _poly_short_label(slug, title),
+        "status": _poly_event_status(event),
+        "startTime": event.get("startTime") or event.get("eventDate"),
+        "score": event.get("score") or None,
+        "period": event.get("period") or None,
+        "volume": _round2(volume),
+        "volume24h": _round2(volume24h),
+        "openInterest": _round2(open_interest),
+        "liquidity": _round2(liquidity) if liquidity is not None else None,
+        "marketsCount": len(markets),
+        "favorite": favorite,
+        "outcomes": outcomes,
+        "url": f"https://polymarket.com/event/{slug}" if slug else None,
+    }
+
+
+def normalize_polymarket_game_detail(event: dict, league: LeagueConfig) -> dict:
+    buckets: dict[str, dict] = {}
+    total_vol = 0.0
+    total_vol24 = 0.0
+    total_oi = _to_float(event.get("openInterest"))
+
+    for market in event.get("markets") or []:
+        vol = _to_float(market.get("volumeNum") if market.get("volumeNum") is not None else market.get("volume"))
+        vol24 = _to_float(market.get("volume24hr"))
+        if max(vol, vol24) < MIN_TILE_VALUE:
+            continue
+        total_vol += vol
+        total_vol24 += vol24
+
+        cat_id, cat_label = _poly_category(market.get("sportsMarketType"))
+        bucket = buckets.setdefault(cat_id, {"id": cat_id, "label": cat_label, "markets": []})
+
+        outcomes, favorite = _poly_extract_outcomes(market)
+        lead_price = favorite["price"] if favorite else (outcomes[0]["price"] if outcomes else None)
+        lead_delta = favorite["priceChange24h"] if favorite else (outcomes[0]["priceChange24h"] if outcomes else None)
+        lead_name = favorite["name"] if favorite else ""
+        sublabel = (
+            f"{lead_name} {round(lead_price * 100)}¢"
+            if lead_price is not None and lead_name
+            else f"{round(lead_price * 100)}¢"
+            if lead_price is not None
+            else None
+        )
+        label = str(market.get("groupItemTitle") or market.get("question") or market.get("slug") or "Market")
+        bucket["markets"].append({
+            "id": str(market.get("id") or market.get("slug") or label),
+            "label": label,
+            "sublabel": sublabel,
+            "marketType": market.get("sportsMarketType") or "other",
+            "price": lead_price,
+            "priceChange24h": lead_delta,
+            "volume": _round2(vol),
+            "volume24h": _round2(vol24),
+            "openInterest": None,
+        })
+
+    categories = []
+    for bucket in buckets.values():
+        bucket["markets"].sort(key=lambda m: -(m["volume24h"] or m["volume"] or 0.0))
+        # Cap each category to its top 40 active lines so dense prop lists stay readable.
+        bucket["markets"] = bucket["markets"][:40]
+        categories.append(bucket)
+    categories.sort(key=lambda c: -sum(m["volume"] for m in c["markets"]))
+
+    slug = str(event.get("slug") or "")
+    return {
+        "venue": "polymarket",
+        "unit": "usd",
+        "league": league.id,
+        "gameId": slug,
+        "title": str(event.get("title") or slug),
+        "status": _poly_event_status(event),
+        "startTime": event.get("startTime") or event.get("eventDate"),
+        "score": event.get("score") or None,
+        "period": event.get("period") or None,
+        "updatedAt": datetime.now(UTC).isoformat(),
+        "totalVolume": _round2(_to_float(event.get("volume")) or total_vol),
+        "totalVolume24h": _round2(_to_float(event.get("volume24hr")) or total_vol24),
+        "totalOpenInterest": _round2(total_oi),
+        "url": f"https://polymarket.com/event/{slug}" if slug else None,
+        "categories": categories,
+    }
+
+
+# --- Kalshi normalization ---------------------------------------------------
+
+
+def kalshi_event_suffix(event_ticker: str) -> str:
+    """Extract the shared game suffix (e.g. '26DEC31BALCIN' from 'KXNFLGAME-26DEC31BALCIN')."""
+    _, sep, suffix = (event_ticker or "").partition("-")
+    return suffix if sep else (event_ticker or "")
+
+
+def _kalshi_short_label(sub_title: str | None, title: str, event_ticker: str) -> str:
+    # sub_title looks like "BAL vs CIN (Dec 31)" -> "BAL vs CIN".
+    if sub_title:
+        cleaned = re.sub(r"\s*\([^)]*\)\s*$", "", sub_title).strip()
+        if cleaned:
+            return cleaned
+    return title or event_ticker
+
+
+def _kalshi_status(markets: list[dict], now: datetime) -> tuple[Literal["live", "upcoming", "ended"], str | None]:
+    active_markets = [m for m in markets if str(m.get("status") or "").lower() in {"active", "open"}]
+    expirations = [dt for m in markets if (dt := _parse_iso(m.get("expected_expiration_time"))) is not None]
+    earliest_exp = min(expirations) if expirations else None
+    estimated_start = earliest_exp - KALSHI_GAME_DURATION if earliest_exp else None
+    start_iso = estimated_start.isoformat() if estimated_start else None
+
+    if not active_markets:
+        return "ended", start_iso
+
+    if estimated_start is None:
+        return "upcoming", None
+
+    prices = [_to_optional_float(m.get("last_price_dollars")) for m in active_markets]
+    max_price = max((p for p in prices if p is not None), default=0.0)
+
+    if now < estimated_start:
+        return "upcoming", start_iso
+    if earliest_exp and now > earliest_exp + KALSHI_LIVE_GRACE and max_price >= 0.98:
+        return "ended", start_iso
+    return "live", start_iso
+
+
+def normalize_kalshi_event(event: dict, league: LeagueConfig, *, now: datetime) -> dict | None:
+    markets = event.get("markets") or []
+    if not markets:
+        return None
+
+    total_vol = 0.0
+    total_vol24 = 0.0
+    total_oi = 0.0
+    outcomes: list[dict] = []
+
+    for m in markets:
+        vol = _to_float(m.get("volume_fp") if m.get("volume_fp") is not None else m.get("volume"))
+        vol24 = _to_float(m.get("volume_24h_fp") if m.get("volume_24h_fp") is not None else m.get("volume_24h"))
+        oi = _to_float(m.get("open_interest_fp") if m.get("open_interest_fp") is not None else m.get("open_interest"))
+        total_vol += vol
+        total_vol24 += vol24
+        total_oi += oi
+
+        last_price = _to_optional_float(m.get("last_price_dollars"))
+        prev_price = _to_optional_float(m.get("previous_price_dollars"))
+        delta = (last_price - prev_price) if (last_price is not None and prev_price is not None and prev_price > 0) else None
+        name = str(m.get("yes_sub_title") or m.get("title") or m.get("ticker") or "")
+        outcomes.append({
+            "name": name,
+            "ticker": m.get("ticker"),
+            "price": _round4(last_price),
+            "priceChange24h": _round4(delta),
+            "volume": _round2(vol),
+            "volume24h": _round2(vol24),
+            "openInterest": _round2(oi),
+        })
+
+    if max(total_vol, total_vol24, total_oi) < MIN_TILE_VALUE:
+        return None
+
+    status, start_iso = _kalshi_status(markets, now)
+    priced = [o for o in outcomes if o["price"] is not None]
+    favorite = max(priced, key=lambda o: o["price"]) if priced else None
+
+    event_ticker = str(event.get("event_ticker") or "")
+    suffix = kalshi_event_suffix(event_ticker)
+    title = str(event.get("title") or event_ticker)
+    series_lower = league.kalshi_game_series.lower()
+    return {
+        "id": suffix,
+        "eventKey": event_ticker,
+        "league": league.id,
+        "title": title,
+        "shortLabel": _kalshi_short_label(event.get("sub_title"), title, event_ticker),
+        "status": status,
+        "startTime": start_iso,
+        "score": None,
+        "period": None,
+        "volume": _round2(total_vol),
+        "volume24h": _round2(total_vol24),
+        "openInterest": _round2(total_oi),
+        "liquidity": None,
+        "marketsCount": len(markets),
+        "favorite": favorite,
+        "outcomes": outcomes,
+        "url": f"https://kalshi.com/markets/{series_lower}/{event_ticker.lower()}" if event_ticker else None,
+    }
+
+
+def normalize_kalshi_game_detail(
+    league: LeagueConfig,
+    suffix: str,
+    series_events: list[tuple[str, str, dict]],
+    *,
+    now: datetime,
+) -> dict:
+    categories = []
+    total_vol = 0.0
+    total_vol24 = 0.0
+    total_oi = 0.0
+    title = suffix
+    status: Literal["live", "upcoming", "ended"] = "upcoming"
+    start_iso: str | None = None
+    primary_ticker: str | None = None
+
+    for series_ticker, category_label, event in series_events:
+        raw_markets = event.get("markets") or []
+        if series_ticker == league.kalshi_game_series:
+            title = str(event.get("title") or title)
+            primary_ticker = str(event.get("event_ticker") or "")
+            status, start_iso = _kalshi_status(raw_markets, now)
+
+        cat_markets = []
+        for m in raw_markets:
+            vol = _to_float(m.get("volume_fp") if m.get("volume_fp") is not None else m.get("volume"))
+            vol24 = _to_float(m.get("volume_24h_fp") if m.get("volume_24h_fp") is not None else m.get("volume_24h"))
+            oi = _to_float(m.get("open_interest_fp") if m.get("open_interest_fp") is not None else m.get("open_interest"))
+            if max(vol, vol24, oi) < MIN_TILE_VALUE:
+                continue
+            total_vol += vol
+            total_vol24 += vol24
+            total_oi += oi
+
+            last_price = _to_optional_float(m.get("last_price_dollars"))
+            prev_price = _to_optional_float(m.get("previous_price_dollars"))
+            delta = (last_price - prev_price) if (last_price is not None and prev_price is not None and prev_price > 0) else None
+            label = str(m.get("yes_sub_title") or m.get("title") or m.get("ticker") or "")
+            cat_markets.append({
+                "id": str(m.get("ticker") or label),
+                "label": label,
+                "sublabel": f"{round(last_price * 100)}¢" if last_price is not None else None,
+                "marketType": series_ticker,
+                "price": _round4(last_price),
+                "priceChange24h": _round4(delta),
+                "volume": _round2(vol),
+                "volume24h": _round2(vol24),
+                "openInterest": _round2(oi),
+            })
+
+        if cat_markets:
+            cat_markets.sort(key=lambda item: -(item["volume24h"] or item["volume"] or 0.0))
+            categories.append({
+                "id": series_ticker.lower(),
+                "label": category_label,
+                "markets": cat_markets[:40],
+            })
+
+    categories.sort(key=lambda c: -sum(m["volume"] for m in c["markets"]))
+    series_lower = league.kalshi_game_series.lower()
+    return {
+        "venue": "kalshi",
+        "unit": "contracts",
+        "league": league.id,
+        "gameId": suffix,
+        "title": title,
+        "status": status,
+        "startTime": start_iso,
+        "score": None,
+        "period": None,
+        "updatedAt": now.isoformat(),
+        "totalVolume": _round2(total_vol),
+        "totalVolume24h": _round2(total_vol24),
+        "totalOpenInterest": _round2(total_oi),
+        "url": f"https://kalshi.com/markets/{series_lower}/{primary_ticker.lower()}" if primary_ticker else None,
+        "categories": categories,
+    }
+
+
+# --- upstream fetchers ------------------------------------------------------
+
+
+async def _polymarket_series_map() -> dict[str, str]:
+    cached = cache.get("poly_sports")
+    if cached:
+        return cached
+    try:
+        resp = await get_http_client().get(f"{POLYMARKET_GAMMA_BASE}/sports", timeout=15.0)
+        resp.raise_for_status()
+        rows = resp.json()
+        mapping = {
+            str(item.get("sport") or "").lower(): str(item.get("series"))
+            for item in rows
+            if item.get("sport") and item.get("series")
+        }
+        cache.set("poly_sports", mapping)
+        return mapping
+    except Exception:
+        stale = cache.get_stale("poly_sports")
+        if stale:
+            logger.warning("Polymarket /sports fetch failed; using stale series map", exc_info=True)
+            return stale
+        raise
+
+
+async def _fetch_polymarket_league(league: LeagueConfig, series_id: str) -> list[dict]:
+    resp = await get_http_client().get(
+        f"{POLYMARKET_GAMMA_BASE}/events",
+        params={
+            "active": "true",
+            "closed": "false",
+            "series_id": series_id,
+            "order": "volume24hr",
+            "ascending": "false",
+            "limit": LEAGUE_GAME_LIMIT,
+        },
+        timeout=15.0,
+    )
+    resp.raise_for_status()
+    events = resp.json()
+    games = []
+    for event in events:
+        normalized = normalize_polymarket_event(event, league)
+        if normalized:
+            games.append(normalized)
+    games.sort(key=lambda g: -(g["volume24h"] or g["volume"]))
+    return games
+
+
+async def _fetch_polymarket_treemap() -> dict:
+    series_map = await _polymarket_series_map()
+    tasks = []
+    active_leagues: list[LeagueConfig] = []
+    for league in LEAGUES:
+        series_id = series_map.get(league.polymarket_sport)
+        if series_id:
+            active_leagues.append(league)
+            tasks.append(_fetch_polymarket_league(league, series_id))
+
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    leagues_out = []
+    errors = []
+    for league, result in zip(active_leagues, results):
+        if isinstance(result, Exception):
+            logger.warning("Polymarket fetch failed for %s: %s", league.id, result)
+            errors.append(f"{league.label}: {result}")
+            continue
+        if result:
+            leagues_out.append({"id": league.id, "label": league.label, "games": result})
+
+    leagues_out.sort(key=lambda lg: -sum(g["volume24h"] for g in lg["games"]))
+    return {
+        "venue": "polymarket",
+        "availableVenues": available_venues(),
+        "unit": "usd",
+        "updatedAt": datetime.now(UTC).isoformat(),
+        "leagues": leagues_out,
+        "errors": errors,
+    }
+
+
+async def _fetch_kalshi_league(league: LeagueConfig, *, now: datetime) -> list[dict]:
+    resp = await get_http_client().get(
+        f"{KALSHI_READ_BASE}/events",
+        params={
+            "series_ticker": league.kalshi_game_series,
+            "status": "open",
+            "with_nested_markets": "true",
+            "limit": LEAGUE_GAME_LIMIT,
+        },
+        timeout=15.0,
+    )
+    resp.raise_for_status()
+    payload = resp.json()
+    games = []
+    for event in payload.get("events") or []:
+        normalized = normalize_kalshi_event(event, league, now=now)
+        if normalized:
+            games.append(normalized)
+    games.sort(key=lambda g: -(g["volume24h"] or g["volume"]))
+    return games
+
+
+async def _fetch_kalshi_treemap() -> dict:
+    now = datetime.now(UTC)
+    results = await asyncio.gather(
+        *(_fetch_kalshi_league(league, now=now) for league in LEAGUES),
+        return_exceptions=True,
+    )
+    leagues_out = []
+    errors = []
+    for league, result in zip(LEAGUES, results):
+        if isinstance(result, Exception):
+            logger.warning("Kalshi fetch failed for %s: %s", league.id, result)
+            errors.append(f"{league.label}: {result}")
+            continue
+        if result:
+            leagues_out.append({"id": league.id, "label": league.label, "games": result})
+
+    leagues_out.sort(key=lambda lg: -sum(g["volume24h"] for g in lg["games"]))
+    return {
+        "venue": "kalshi",
+        "availableVenues": available_venues(),
+        "unit": "contracts",
+        "updatedAt": now.isoformat(),
+        "leagues": leagues_out,
+        "errors": errors,
+    }
+
+
+async def _fetch_kalshi_single_event(event_ticker: str) -> dict | None:
+    resp = await get_http_client().get(
+        f"{KALSHI_READ_BASE}/events/{event_ticker}",
+        params={"with_nested_markets": "true"},
+        timeout=15.0,
+    )
+    if resp.status_code == 404:
+        return None
+    resp.raise_for_status()
+    payload = resp.json()
+    event = payload.get("event")
+    if not event:
+        return None
+    # Kalshi's /events/{ticker} returns top-level `markets` alongside `event`.
+    if "markets" not in event and isinstance(payload.get("markets"), list):
+        event = {**event, "markets": payload["markets"]}
+    return event
+
+
+# --- HTTP routes ------------------------------------------------------------
+
+
+@router.get("/treemap")
+async def get_markets_treemap(
+    venue: Venue = Query(default="polymarket", description="Prediction market venue"),
+):
+    if venue == "kalshi" and not kalshi_enabled():
+        raise HTTPException(status_code=403, detail="Kalshi market feed is disabled")
+
+    cache_key = f"treemap_{venue}"
+    cached = cache.get(cache_key)
+    if cached:
+        return {**cached, "availableVenues": available_venues()}
+    try:
+        data = await (_fetch_kalshi_treemap() if venue == "kalshi" else _fetch_polymarket_treemap())
+        cache.set(cache_key, data)
+        return data
+    except Exception as exc:
+        logger.error("Markets treemap fetch failed for %s: %s", venue, exc, exc_info=True)
+        stale = cache.get_stale(cache_key)
+        if stale:
+            return {**stale, "availableVenues": available_venues()}
+        raise HTTPException(status_code=502, detail=f"{venue} market feed unavailable") from exc
+
+
+@router.get("/game/{venue}/{league_id}/{game_id}")
+async def get_market_game_detail(venue: Venue, league_id: str, game_id: str):
+    if venue == "kalshi" and not kalshi_enabled():
+        raise HTTPException(status_code=403, detail="Kalshi market feed is disabled")
+
+    league = LEAGUE_BY_ID.get(league_id.lower())
+    if not league:
+        raise HTTPException(status_code=404, detail=f"Unknown league '{league_id}'")
+
+    # Reject path-traversal or malformed IDs early.
+    if not re.match(r"^[A-Za-z0-9_-]{2,120}$", game_id):
+        raise HTTPException(status_code=400, detail="Invalid game identifier")
+
+    cache_key = f"detail:{venue}:{league.id}:{game_id}"
+
+    if venue == "polymarket":
+        async def load_poly():
+            resp = await get_http_client().get(
+                f"{POLYMARKET_GAMMA_BASE}/events",
+                params={"slug": game_id},
+                timeout=15.0,
+            )
+            resp.raise_for_status()
+            events = resp.json()
+            if not events:
+                raise HTTPException(status_code=404, detail="Polymarket game not found")
+            return normalize_polymarket_game_detail(events[0], league)
+
+        try:
+            return await game_detail_cache.fetch(cache_key, load_poly)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.error("Polymarket detail fetch failed for %s: %s", game_id, exc, exc_info=True)
+            raise HTTPException(status_code=502, detail="Polymarket game detail unavailable") from exc
+
+    async def load_kalshi():
+        now = datetime.now(UTC)
+        suffix = kalshi_event_suffix(game_id) if "-" in game_id else game_id
+        pairs = league.kalshi_drilldown_series
+        results = await asyncio.gather(
+            *(_fetch_kalshi_single_event(f"{series}-{suffix}") for series, _ in pairs),
+            return_exceptions=True,
+        )
+        found: list[tuple[str, str, dict]] = []
+        for (series, label), result in zip(pairs, results):
+            if isinstance(result, Exception):
+                logger.warning("Kalshi drilldown failed for %s-%s: %s", series, suffix, result)
+                continue
+            if result is not None:
+                found.append((series, label, result))
+        if not found:
+            raise HTTPException(status_code=404, detail="Kalshi game not found")
+        return normalize_kalshi_game_detail(league, suffix, found, now=now)
+
+    try:
+        return await game_detail_cache.fetch(cache_key, load_kalshi)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("Kalshi detail fetch failed for %s: %s", game_id, exc, exc_info=True)
+        raise HTTPException(status_code=502, detail="Kalshi game detail unavailable") from exc
