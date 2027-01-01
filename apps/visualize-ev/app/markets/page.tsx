@@ -744,6 +744,11 @@ export default function MarketsPage() {
             showOpenInterest={drilldownHasOpenInterest}
           />
         )}
+
+        <footer className="border-t border-border pt-2 font-mono text-[10px] text-muted-foreground">
+          Public market data from {venue === "kalshi" ? "Kalshi" : "Polymarket"} shown as-is for
+          informational and entertainment use only. Not financial or wagering advice.
+        </footer>
       </div>
     </main>
   );
