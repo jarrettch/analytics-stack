@@ -103,7 +103,7 @@ Multiple API workers or separate services sharing this key need a shared
 limiter before running concurrent collectors.
 
 Observed closes follow the last-confirmed rule under "Saved opening and closing
-lines" below, filtered to active, non-stale rows for that game. `implied_probability` includes vig.
+lines" below, filtered to active, non-stale main lines for that game. `implied_probability` includes vig.
 Scorer markets have no complementary No price. Display, settlement, and CLV
 computation are deferred. NFL main-line collection is unchanged.
 
@@ -111,7 +111,7 @@ computation are deferred. NFL main-line collection is unchanged.
 
 `nfl_player_prop_lines` holds one row per game, player, over/under market and
 book, with the opening and closing line and prices. A pg_cron job fills in the
-previous day at 4:00 a.m. ET. The raw rows stay in `nfl_player_prop_odds`.
+last three days at 4:00 a.m. ET, so a missed night fills itself in. The raw rows stay in `nfl_player_prop_odds`.
 
 The close is the line **last confirmed** before kickoff. A line that moves away
 and comes back extends its original row, so taking the latest

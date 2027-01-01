@@ -60,8 +60,8 @@ games with stored lines.
 
 Finding every past close in the raw table took 8 seconds, too slow for a page
 load. Copy the NBA design: `nfl_player_prop_lines`, filled by
-`ops.save_nfl_player_prop_lines(target date)` from a nightly 4am ET pg_cron job,
-plus a one-time backfill from 2026-09-20. That's 14,777 rows (4 MB) through
+`ops.save_nfl_player_prop_lines(target date)` from a nightly 4am ET pg_cron job
+that redoes the last three days, plus a one-time backfill from 2026-09-20. That's 14,777 rows (4 MB) through
 2026-12-31.
 
 Copy the NBA closing rule exactly: order by when a price was **last confirmed**

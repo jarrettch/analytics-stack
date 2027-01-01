@@ -51,8 +51,8 @@ KEEPALIVE = re.compile(
 
 SAVE_LINES = re.compile(
     r"cron\.schedule\(\s*'save-(?P<league>nba|nfl)-player-prop-lines',\s*'(?P<expr>[^']+)',\s*"
-    r"\$job\$select ops\.save_(?P=league)_player_prop_lines\(\(now\(\) at time zone 'America/New_York'\)::date - 1\) "
-    r"where ops\.in_et_hours\(now\(\), array\[(?P<hours>[^\]]*)\]\)\$job\$\s*\)"
+    r"\$job\$select ops\.save_(?P=league)_player_prop_lines\(\(now\(\) at time zone 'America/New_York'\)::date - "
+    r"(?:1\)|back\) from generate_series\(1, 3\) as back) where ops\.in_et_hours\(now\(\), array\[(?P<hours>[^\]]*)\]\)\$job\$\s*\)"
 )
 
 

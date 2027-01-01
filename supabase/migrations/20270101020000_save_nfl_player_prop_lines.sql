@@ -26,7 +26,8 @@ create table if not exists public.nfl_player_prop_lines (
     close_over_seen_at  timestamptz,
     close_under_seen_at timestamptz,
 
-    primary key (selection_name, market_type, game_date, matchup_key, bookmaker_id)
+    -- Game first, unlike NBA's: the props page looks lines up by game.
+    primary key (game_date, matchup_key, bookmaker_id, selection_name, market_type)
 );
 
 alter table public.nfl_player_prop_lines enable row level security;
@@ -52,6 +53,9 @@ comment on column public.nfl_player_prop_lines.close_over_seen_at is
     'When the over was last confirmed at close_line before kickoff. Null when it was never seen there.';
 comment on column public.nfl_player_prop_lines.close_under_seen_at is
     'When the under was last confirmed at close_line before kickoff. Null when it was never seen there.';
+
+comment on column public.nfl_player_prop_odds.provider_timestamp is
+    'When this run was first seen. Observed close, per book: among rows first seen before starts_at where is_active, is_main_line and not is_stale_pregame_price, the one last confirmed latest before starts_at. That is last_provider_timestamp, or provider_timestamp when the last confirmation is missing or not before kickoff. captured_at is collection time, not price time.';
 
 -- Same rule as ops.save_nba_player_prop_lines; keep the two in step. The open
 -- orders by when a run was first seen, the close by when it was last confirmed.
@@ -144,11 +148,12 @@ end;
 $$;
 
 -- 04:00 ET, after the last sweep (22:37) and the last kickoff. Fires at both
--- UTC offsets ET can have; the where clause keeps the 4am one.
+-- UTC offsets ET can have; the where clause keeps the 4am one. Saves the last
+-- three days, so a missed night fills itself in.
 select cron.schedule(
     'save-nfl-player-prop-lines',
     '0 8,9 * * *',
-    $job$select ops.save_nfl_player_prop_lines((now() at time zone 'America/New_York')::date - 1) where ops.in_et_hours(now(), array[4])$job$
+    $job$select ops.save_nfl_player_prop_lines((now() at time zone 'America/New_York')::date - back) from generate_series(1, 3) as back where ops.in_et_hours(now(), array[4])$job$
 );
 
 commit;

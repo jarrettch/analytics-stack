@@ -41,12 +41,13 @@ begin
         late || '{"selection_id": "th-over-41", "line": 41.5, "american_odds": 105, "provider_timestamp": "2020-01-05T17:30:00Z"}',
         late || '{"provider_timestamp": "2020-01-05T18:05:00Z"}'
     ));
-    -- Touchdown scorers have no line; inactive, stale and post-kickoff prices aren't closes.
+    -- Touchdown scorers have no line; inactive, stale, alternate and post-kickoff prices aren't closes.
     perform public.append_nfl_player_prop_odds(jsonb_build_array(
         base || '{"selection_id": "jj-td", "market_type": "anytime_touchdown_scorer", "market_shape": "scorer", "side": null, "line": null, "american_odds": 120}',
         unusable || '{"selection_id": "jn-1", "is_active": false}',
         unusable || '{"selection_id": "jn-2", "is_stale_pregame_price": true}',
-        unusable || '{"selection_id": "jn-3", "provider_timestamp": "2020-01-05T18:05:00Z"}'
+        unusable || '{"selection_id": "jn-3", "provider_timestamp": "2020-01-05T18:05:00Z"}',
+        unusable || '{"selection_id": "jn-4", "is_main_line": false, "is_alternate_line": true}'
     ));
     -- FanDuel uses one selection_id for a player's over in every market.
     perform public.append_nfl_player_prop_odds(jsonb_build_array(
@@ -55,7 +56,7 @@ begin
     ));
 
     assert ops.save_nfl_player_prop_lines('2020-01-05') = 5, 'one row per player, market and book';
-    assert ops.save_nfl_player_prop_lines('2020-01-05') = 5, 'rerunning a date replaces its rows';
+    assert ops.save_nfl_player_prop_lines('2020-01-05') = 5, 'rerunning a date adds nothing';
     assert (select count(*) from public.nfl_player_prop_lines where game_date = '2020-01-05') = 5;
     assert not exists (
         select from public.nfl_player_prop_lines
@@ -84,12 +85,22 @@ begin
     where game_date = '2020-01-05' and selection_name = 'T.J. Hockenson';
     assert saved.close_line = 41.5, 'a run confirmed after kickoff must not outrank the pregame close';
 
+    -- A price that arrives after the first save is picked up by the next one.
+    perform public.append_nfl_player_prop_odds(jsonb_build_array(
+        late || '{"selection_id": "th-over-42", "line": 42.5, "provider_timestamp": "2020-01-05T17:45:00Z"}'
+    ));
+    perform ops.save_nfl_player_prop_lines('2020-01-05');
+    select * into strict saved from public.nfl_player_prop_lines
+    where game_date = '2020-01-05' and selection_name = 'T.J. Hockenson';
+    assert (saved.open_line, saved.close_line) = (40.5, 42.5), 'rerunning a date updates its rows';
+
     assert (select array_agg(close_line order by close_line) from public.nfl_player_prop_lines
             where game_date = '2020-01-05' and bookmaker_id = 'fanduel') = array[15.5, 60.5],
         'markets sharing a FanDuel selection_id stay apart';
 
     assert not has_function_privilege('anon', 'ops.save_nfl_player_prop_lines(date)', 'execute');
     assert not has_table_privilege('anon', 'public.nfl_player_prop_lines', 'select');
+    assert not has_table_privilege('authenticated', 'public.nfl_player_prop_lines', 'select');
 end;
 $$;
 
