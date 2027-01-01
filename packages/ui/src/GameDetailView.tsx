@@ -1,9 +1,10 @@
 "use client"
 
 import { useEffect, useMemo, useState } from "react"
-import { Activity, ArrowLeft, BarChart3, ListOrdered, Star, Table2, Target } from "lucide-react"
+import { Activity, ArrowLeft, BarChart3, ListChecks, ListOrdered, Star, Table2, Target } from "lucide-react"
 import { Badge } from "./components/ui/badge"
 import { Separator } from "./components/ui/separator"
+import { NflPropsPanel } from "./NflPropsBoard"
 import type {
   GameDetail,
   MLBGameDetail,
@@ -583,11 +584,12 @@ function NBAContent({ detail }: { detail: NBAGameDetail }) {
   )
 }
 
-function NFLContent({ detail }: { detail: NFLGameDetail }) {
+function NFLContent({ detail, apiBaseUrl }: { detail: NFLGameDetail; apiBaseUrl: string }) {
   const [tab, setTab] = useState("matchup")
   const tabs = [
     ["winprob", "Win Prob", BarChart3],
     ["matchup", "Matchup", Activity],
+    ["props", "Props", ListChecks],
     ["boxscore", "Boxscore", Table2],
     ["plays", "Plays", ListOrdered],
   ] as const
@@ -626,6 +628,7 @@ function NFLContent({ detail }: { detail: NFLGameDetail }) {
           <NFLPlayerTables box={detail.homeBoxScore} team={detail.matchup.home.abbreviation} />
         </div>
       )}
+      {tab === "props" && <NflPropsPanel gameId={detail.gameId} apiBaseUrl={apiBaseUrl} />}
       {tab === "plays" && <PlaysTable plays={detail.playByPlay} />}
     </TabbedShell>
   )
@@ -825,7 +828,7 @@ export function GameDetailView({
         </div>
         <Separator className="mb-4 bg-border" />
         {detail.sport === "nba" && <NBAContent detail={detail} />}
-        {detail.sport === "nfl" && <NFLContent detail={detail} />}
+        {detail.sport === "nfl" && <NFLContent detail={detail} apiBaseUrl={apiBaseUrl} />}
         {detail.sport === "nhl" && <NHLContent detail={detail} />}
         {detail.sport === "mlb" && <MLBContent detail={detail} />}
       </div>

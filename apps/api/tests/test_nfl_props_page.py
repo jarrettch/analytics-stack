@@ -92,7 +92,7 @@ def test_teams_use_espn_codes_and_linemen_are_dropped(season):
 
 def test_allowed_averages_count_every_game_a_defense_played(season):
     yards = "player_receiving_yards"
-    assert season.allowed_rank(yards, "WR", "CHI", before="2027-02-01") == {"perGame": 55.0, "rank": 2, "teams": 4}
+    assert season.allowed_rank(yards, "WR", "CHI", before="2027-02-01") == {"perGame": 55.0, "rank": 2, "fewestRank": 3, "teams": 4}
     # LAR allowed 60 and ranks first. MIN allowed 40 once and nothing the other time.
     assert season.allowed_rank(yards, "WR", "LAR", before="2027-02-01")["rank"] == 1
     assert season.allowed_rank(yards, "WR", "MIN", before="2027-02-01")["perGame"] == 20.0
@@ -102,8 +102,14 @@ def test_allowed_averages_count_every_game_a_defense_played(season):
 def test_allowed_averages_stop_before_the_game_being_viewed(season):
     yards = "player_receiving_yards"
     # MIN allowed 40 on the 13th and nothing on the 20th.
-    assert season.allowed_rank(yards, "WR", "MIN", before="2026-09-20") == {"perGame": 40.0, "rank": 2, "teams": 2}
+    assert season.allowed_rank(yards, "WR", "MIN", before="2026-09-20") == {"perGame": 40.0, "rank": 2, "fewestRank": 1, "teams": 2}
     assert season.allowed_rank(yards, "WR", "MIN", before="2026-09-13") is None
+
+
+def test_tied_defenses_share_a_rank_from_both_ends(season):
+    # No defense has allowed a tight end anything.
+    ranks = season.allowed_rank("player_receptions", "TE", "MIN", before="2027-02-01")
+    assert (ranks["rank"], ranks["fewestRank"], ranks["teams"]) == (1, 1, 4)
 
 
 def test_playoff_games_are_history_but_not_part_of_the_allowed_average():
@@ -257,7 +263,7 @@ def test_a_row_joins_the_line_results_closes_and_opponent(site):
     assert row["books"]["draftkings"] == {
         "line": 70.5, "over": -110, "under": -112, "seenAt": "2026-09-27T14:00:00+00:00", "posted": True,
     }
-    assert row["allowed"] == {"perGame": 55.0, "rank": 2, "teams": 4}, "Chicago's defense, not Minnesota's"
+    assert row["allowed"] == {"perGame": 55.0, "rank": 2, "fewestRank": 3, "teams": 4}, "Chicago's defense, not Minnesota's"
     assert row["games"] == [
         {"week": 1, "round": "REG", "date": "2026-09-13", "opponent": "CHI", "home": False,
          "result": 80.0, "close": 75.5, "closeAgeMinutes": 20},

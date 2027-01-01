@@ -21,8 +21,8 @@ lines, a save-image button, NBA. NBA is next and needs player game logs.
 
 ## What the user sees
 
-- `/props` opens on the next game that hasn't kicked off. A game picker covers
-  the current week.
+- `/props` opens on the next game that hasn't kicked off and has lines. A game
+  picker covers the current week.
 - Each team has a block. Each player is one row: name and position, current
   line, a strip for the team's last 10 games, over count, and opponent allowed.
 - The default view shows one main stat per player: passing yards for QBs,
@@ -46,13 +46,13 @@ lines, a save-image button, NBA. NBA is next and needs player game logs.
 | Over count | Overs out of games with a result and a line. Pushes are left out of both numbers |
 | No stats that week | Blank, and not counted. nflverse has no row when a player logged nothing, so this is usually but not always a missed game |
 | Result but no line | Gray dot, not counted |
-| Opponent allowed | Average per game to all players at that position, regular season only. FB counts as RB |
+| Opponent allowed | Average per game to all players at that position, regular season only. FB counts as RB. Tied defenses share a rank, counted from whichever end is nearer |
 | Bar height | Distance from the line, on one scale per stat, capped at the 90th percentile. A gap marks capped bars |
 | Old close | If the close was last seen more than 3 hours before kickoff, the opened row says so. Of closes before December 31, 16% were last seen more than 90 minutes out |
 
 The four markets from PR #39 have results all season but no lines before they
-were first collected. Their tabs open on "Current line" until a player has five
-games with stored lines.
+were first collected. Their tabs open on "Current line" until at least half of the
+results shown have a stored line. "Each week's line" can still be picked once any do.
 
 ## Data
 
