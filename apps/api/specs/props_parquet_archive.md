@@ -16,10 +16,11 @@ Postgres, and hold only two weeks of raw rows in Postgres.
 ## 1. Export (built)
 
 `scripts/archive_player_props.py --league nba|nfl` writes one file per game
-date and records it in `manifest.json`. It is read-only against Supabase. A
-date is recorded only if the rows fetched match Supabase's exact count before
-and after, ids are unique, and the file read back equals the rows fetched. It
-pauses during the props sweeps so its reads don't compete with collection.
+date and records it in `manifest.json`, in a local folder or directly in S3
+(`--out s3://<bucket>/props`). It only reads Postgres, through `DATABASE_URL`.
+Counts and rows come from one snapshot, and a date is recorded only if they
+match, ids are unique, and the file read back equals the rows fetched. In S3, a
+run can't overwrite a manifest that another run has changed.
 
 NBA run on 2026-12-29: 59 dates (2026-10-26 to 2026-12-27), 867,351 rows,
 10 MB.
