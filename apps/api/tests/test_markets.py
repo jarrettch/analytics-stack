@@ -432,6 +432,31 @@ def test_total_outage_serves_stale_cache_instead_of_overwriting():
     assert fresh_cache.get_stale("treemap_polymarket")["leagues"] == stale_good["leagues"]
 
 
+def test_outage_with_empty_offseason_leagues_keeps_stale_cache():
+    fresh_cache = Cache({"poly_sports": 3600, "treemap_kalshi": 60, "treemap_polymarket": 60})
+    stale_leagues = [{"id": "nfl", "label": "NFL", "games": [{"id": "nfl-bal-cin-2027-01-01"}]}]
+    fresh_cache.set("poly_sports", {"nfl": "12185", "mlb": "3"})
+    fresh_cache.set("treemap_polymarket", {"venue": "polymarket", "leagues": stale_leagues, "errors": []})
+    fresh_cache.invalidate("treemap_polymarket")
+
+    async def fake_get(url, params=None, timeout=None):
+        if params["series_id"] == "12185":
+            raise RuntimeError("polymarket down")
+        resp = MagicMock()
+        resp.json = MagicMock(return_value=[])
+        return resp
+
+    client = MagicMock()
+    client.get = AsyncMock(side_effect=fake_get)
+
+    with patch.object(markets, "cache", fresh_cache), patch.object(markets, "get_http_client", return_value=client):
+        result = asyncio.run(markets.get_markets_treemap(venue="polymarket"))
+
+    assert client.get.await_count == 2
+    assert result["leagues"] == stale_leagues
+    assert fresh_cache.get_stale("treemap_polymarket")["leagues"] == stale_leagues
+
+
 def test_total_outage_without_stale_cache_returns_502():
     fresh_cache = Cache({"poly_sports": 3600, "treemap_kalshi": 60, "treemap_polymarket": 60})
     fresh_cache.set("poly_sports", {"nfl": "12185"})

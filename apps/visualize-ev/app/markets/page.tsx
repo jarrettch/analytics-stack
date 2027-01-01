@@ -174,6 +174,8 @@ export default function MarketsPage() {
     setDrilldown(null);
     setDrilldownError(null);
     setDrilldownLoading(false);
+    // The aborted request no longer owns the sequence, so it won't clear this itself.
+    setRefreshing(false);
     setSearch("");
     if (leagueOverride !== undefined) {
       setSelectedLeague(leagueOverride);

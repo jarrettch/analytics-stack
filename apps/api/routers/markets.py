@@ -767,10 +767,11 @@ def _assemble_venue_treemap(
         if result:
             leagues_out.append({"id": league.id, "label": league.label, "games": result})
 
-    # If every attempted league failed, raise so the route serves stale cache or 502
-    # instead of overwriting a good cached snapshot with an empty 200 payload.
-    if leagues and errors and not leagues_out and len(errors) == len(leagues):
-        raise RuntimeError(f"All {venue} league feeds failed")
+    # If failures left nothing to show, raise so the route serves stale cache or 502
+    # instead of overwriting a good cached snapshot with an empty 200 payload. Don't
+    # require every league to fail: off-season leagues succeed with no events.
+    if errors and not leagues_out:
+        raise RuntimeError(f"No {venue} league returned games and {len(errors)} failed")
 
     leagues_out.sort(key=lambda lg: -sum(g["volume24h"] for g in lg["games"]))
     return {
