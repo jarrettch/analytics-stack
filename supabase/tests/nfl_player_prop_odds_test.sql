@@ -1,4 +1,4 @@
--- Run after the NFL props migrations through 20261212000000_collapse_player_prop_repeats.sql
+-- Run after the NFL props migrations through 20270101010000_match_prop_repeats_per_market.sql
 -- against a disposable PostgreSQL database. All fixture observations are rolled back.
 begin;
 
@@ -15,6 +15,16 @@ declare
         "line": null, "side": null, "american_odds": 500,
         "is_main_line": true, "is_alternate_line": false, "is_active": true,
         "is_stale_pregame_price": false, "provider_timestamp": "2026-09-20T15:59:00Z"
+    }'::jsonb;
+    shared jsonb := observation || '{
+        "selection_id": "test-shared", "bookmaker_id": "fanduel",
+        "market_type": "player_receiving_yards", "market_shape": "line",
+        "selection_name": "Justin Jefferson", "selection_raw": "Over",
+        "provider_player_name": "Justin Jefferson", "side": "over", "line": 74.5
+    }'::jsonb;
+    next_game jsonb := '{
+        "game_date": "2026-09-24", "matchup_key": "MIN@DET", "starts_at": "2026-09-25T00:15:00Z",
+        "provider_event_id": "next-book-event"
     }'::jsonb;
     batch jsonb;
     inserted integer;
@@ -42,6 +52,31 @@ begin
                          "captured_at": "2026-09-20T16:45:00Z",
                          "provider_timestamp": "2026-09-20T16:44:00Z"}'::jsonb)) = 1,
         'a price returning to an earlier value must start a new run';
+
+    -- FanDuel uses one selection_id for a player's over in every market and game.
+    assert public.append_nfl_player_prop_odds(jsonb_build_array(
+        shared, shared || '{"market_type": "player_receptions", "line": 5.5}'::jsonb)) = 2;
+    assert public.append_nfl_player_prop_odds(jsonb_build_array(
+        shared || '{"collection_id": "test-shared-sweep", "captured_at": "2026-09-20T16:30:00Z",
+                    "provider_timestamp": "2026-09-20T16:29:00Z"}'::jsonb,
+        shared || '{"collection_id": "test-shared-sweep", "captured_at": "2026-09-20T16:30:00Z",
+                    "provider_timestamp": "2026-09-20T16:29:00Z", "market_type": "player_receptions",
+                    "line": 6.5}'::jsonb)) = 1,
+        'with a shared selection_id, only the market that changed adds a row';
+    assert (select last_provider_timestamp from public.nfl_player_prop_odds
+            where selection_id = 'test-shared' and market_type = 'player_receiving_yards') = '2026-09-20T16:29:00Z',
+        'the unchanged market extends its own run';
+    assert public.append_nfl_player_prop_odds(jsonb_build_array(
+        shared || '{"collection_id": "test-two-games", "captured_at": "2026-09-20T16:35:00Z",
+                    "provider_timestamp": "2026-09-20T16:34:00Z"}'::jsonb,
+        shared || next_game || '{"collection_id": "test-two-games", "captured_at": "2026-09-20T16:35:00Z",
+                                 "provider_timestamp": "2026-09-20T16:34:05Z"}'::jsonb)) = 1;
+    assert public.append_nfl_player_prop_odds(jsonb_build_array(
+        shared || '{"collection_id": "test-two-games-next", "captured_at": "2026-09-20T16:40:00Z",
+                    "provider_timestamp": "2026-09-20T16:39:00Z"}'::jsonb,
+        shared || next_game || '{"collection_id": "test-two-games-next", "captured_at": "2026-09-20T16:40:00Z",
+                                 "provider_timestamp": "2026-09-20T16:39:05Z"}'::jsonb)) = 0,
+        'a selection_id shared by two games must extend both runs';
 
     select count(*) into rows_before from public.nfl_player_prop_odds;
     begin

@@ -1,4 +1,4 @@
--- Run after the NBA props migrations through 20261212000000_collapse_player_prop_repeats.sql
+-- Run after the NBA props migrations through 20270101010000_match_prop_repeats_per_market.sql
 -- against a disposable PostgreSQL database. All fixture observations are rolled back.
 begin;
 
@@ -22,6 +22,10 @@ declare
         "market_type": "player_points_+_rebounds_+_assists",
         "stat_category": "points_rebounds_assists", "line": 31.5,
         "combo_check": "passed"
+    }'::jsonb;
+    next_game jsonb := '{
+        "game_date": "2026-10-25", "matchup_key": "MIA@ORL", "starts_at": "2026-10-25T22:00:00Z",
+        "provider_event_id": "nba_heat_magic_2026-10-25_b3"
     }'::jsonb;
     batch jsonb;
     rows_before bigint;
@@ -62,6 +66,36 @@ begin
                          "captured_at": "2026-10-24T17:03:00Z",
                          "provider_timestamp": "2026-10-24T17:02:50Z"}'::jsonb)) = 1,
         'a provider state change at the same price must start a new run';
+
+    -- FanDuel uses one selection_id for a player's over in every market and game.
+    -- Each market keeps its own latest run, so neither hides the other's repeat.
+    assert public.append_nba_player_prop_odds(jsonb_build_array(
+        observation || '{"selection_id": "test-shared", "bookmaker_id": "fanduel"}'::jsonb,
+        observation || '{"selection_id": "test-shared", "bookmaker_id": "fanduel",
+                         "market_type": "player_rebounds", "stat_category": "rebounds", "line": 9.5}'::jsonb)) = 2;
+    assert public.append_nba_player_prop_odds(jsonb_build_array(
+        observation || '{"collection_id": "test-shared-sweep", "selection_id": "test-shared", "bookmaker_id": "fanduel",
+                         "captured_at": "2026-10-24T16:03:00Z", "provider_timestamp": "2026-10-24T16:02:50Z"}'::jsonb,
+        observation || '{"collection_id": "test-shared-sweep", "selection_id": "test-shared", "bookmaker_id": "fanduel",
+                         "market_type": "player_rebounds", "stat_category": "rebounds", "line": 9.5, "american_odds": -125,
+                         "captured_at": "2026-10-24T16:03:00Z", "provider_timestamp": "2026-10-24T16:02:50Z"}'::jsonb)) = 1,
+        'with a shared selection_id, only the market that changed adds a row';
+    assert (select last_provider_timestamp from public.nba_player_prop_odds
+            where selection_id = 'test-shared' and market_type = 'player_points') = '2026-10-24T16:02:50Z',
+        'the unchanged market extends its own run';
+    -- Tomorrow's game, already listed: neither game hides the other's repeat.
+    assert public.append_nba_player_prop_odds(jsonb_build_array(
+        observation || next_game || '{"selection_id": "test-shared", "bookmaker_id": "fanduel",
+                         "collection_id": "test-two-games", "captured_at": "2026-10-24T16:33:00Z",
+                         "provider_timestamp": "2026-10-24T16:32:50Z"}'::jsonb)) = 1;
+    assert public.append_nba_player_prop_odds(jsonb_build_array(
+        observation || '{"selection_id": "test-shared", "bookmaker_id": "fanduel",
+                         "collection_id": "test-two-games-next", "captured_at": "2026-10-24T17:03:00Z",
+                         "provider_timestamp": "2026-10-24T17:02:50Z"}'::jsonb,
+        observation || next_game || '{"selection_id": "test-shared", "bookmaker_id": "fanduel",
+                         "collection_id": "test-two-games-next", "captured_at": "2026-10-24T17:03:00Z",
+                         "provider_timestamp": "2026-10-24T17:02:55Z"}'::jsonb)) = 0,
+        'a selection_id shared by two games must extend both runs';
 
     -- combo_check: required and constrained on combos, forbidden on singles.
     assert public.append_nba_player_prop_odds(jsonb_build_array(

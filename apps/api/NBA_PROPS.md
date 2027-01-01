@@ -15,17 +15,14 @@ Apply these in Supabase before deploying the API:
 - `20261212000000_collapse_player_prop_repeats.sql` (NBA and NFL): one row
   per run of unchanged state instead of one per sweep, with
   `last_provider_timestamp` and `last_captured_at` for the latest
-  confirmation. The migration itself rewrites no history. Collapse existing
-  repeats and give the space back from psql over the session pooler, outside
-  the props ticks; the call commits per game date and resumes if interrupted:
-  ```sql
-  set statement_timeout = 0;
-  call ops.collapse_player_prop_repeats();
-  vacuum full public.nfl_player_prop_odds;
-  vacuum full public.nba_player_prop_odds;
-  ```
-  Don't collapse in one statement from the SQL editor: over the full table
-  it starved the free instance until a restart (2026-12-12).
+  confirmation. The migration itself rewrites no history. Don't collapse old
+  rows in one statement from the SQL editor: over the full table it starved
+  the free instance until a restart (2026-12-12).
+- `20270101010000_match_prop_repeats_per_market.sql` (NBA and NFL): checks for
+  repeats per game and market, because FanDuel uses one `selection_id` for a
+  player in all his markets and games. Its header has the command that removes
+  old NFL repeats. NBA repeats stay until the trim, which refuses a date whose
+  rows no longer match the archive.
 
 None of them backfill observations. The API server needs the same
 credentials as NFL props: `SHARP_API_KEY`, `SUPABASE_URL`, the service-role

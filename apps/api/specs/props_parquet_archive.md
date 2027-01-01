@@ -84,7 +84,7 @@ manifest holding only those dates. For each date, in one transaction,
 A refusal stops the run. Earlier dates stay trimmed, and the bad date needs a
 look before anything newer is deleted.
 
-It commits per date, like `ops.collapse_player_prop_repeats`. Then
+It commits per date. Then
 `vacuum full public.nba_player_prop_odds`, because deletes alone don't lower
 the reported size. Run from psql over the session pooler, never the SQL
 editor, between 23:00 and 08:00 ET.
