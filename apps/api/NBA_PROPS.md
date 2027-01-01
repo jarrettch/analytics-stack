@@ -19,10 +19,10 @@ Apply these in Supabase before deploying the API:
   rows in one statement from the SQL editor: over the full table it starved
   the free instance until a restart (2026-12-12).
 - `20270101010000_match_prop_repeats_per_market.sql` (NBA and NFL): checks for
-  repeats per market, because FanDuel uses one `selection_id` for a player
-  across all his markets. Its header has the command that removes old NFL
-  repeats. Never collapse NBA dates that are already archived: the trim
-  refuses a date whose rows no longer match the archive.
+  repeats per game and market, because FanDuel uses one `selection_id` for a
+  player in all his markets and games. Its header has the command that removes
+  old NFL repeats. NBA repeats stay until the trim, which refuses a date whose
+  rows no longer match the archive.
 
 None of them backfill observations. The API server needs the same
 credentials as NFL props: `SHARP_API_KEY`, `SUPABASE_URL`, the service-role

@@ -19,6 +19,8 @@ from (select n, '2020-01-05T14:00:00Z'::timestamptz + n * interval '30 minutes' 
     unnest(array['player_receiving_yards', 'player_receptions']) as market;
 
 do $$
+declare
+    attempt text;
 begin
     assert ops.collapse_player_prop_repeats_on('nfl', '2020-01-05') = 3;
     assert (select array_agg((market_type, american_odds, provider_timestamp, last_provider_timestamp, last_captured_at)::text
@@ -30,6 +32,13 @@ begin
             ('player_receptions'::text, -130, '2020-01-05T15:30:00Z'::timestamptz, '2020-01-05T16:00:00Z'::timestamptz, '2020-01-05T16:01:00Z'::timestamptz)::text
         ], 'each market keeps one row per price, with the latest time any deleted row was confirmed';
     assert ops.collapse_player_prop_repeats_on('nfl', '2020-01-05') = 0, 'a second run finds nothing';
+    foreach attempt in array array['''nba'', ''2020-01-05''', '''nfl'', current_date - 1', '''nfl'', null'] loop
+        begin
+            execute format('select ops.collapse_player_prop_repeats_on(%s)', attempt);
+            assert false, 'must be refused: ' || attempt;
+        exception when raise_exception then null;
+        end;
+    end loop;
     assert (select tgenabled from pg_trigger where tgname = 'nfl_player_prop_odds_append_only') = 'O';
 end;
 $$;

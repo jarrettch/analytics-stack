@@ -25,7 +25,7 @@ the 2026-27 season started 2026-10-20. Display is out of scope.
   2026-12-12 the key is gone: the append stores one row per run of unchanged
   state and extends `last_provider_timestamp` on a repeat
   (`20261212000000_collapse_player_prop_repeats.sql`), matched by book,
-  `selection_id` and market since 2027-01-01.
+  `selection_id`, game and market since 2027-01-01.
 - The close rule: latest `provider_timestamp` before `starts_at`, active and
   non-stale rows only. The free tier's 60-second delay applies.
 - `matchup_key` is `f"{away_tri}@{home_tri}"` (`nba.py:755`).
