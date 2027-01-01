@@ -33,7 +33,7 @@ CURRENT_COLUMNS = (
 CLOSE_COLUMNS = "game_date,matchup_key,selection_name,market_type,starts_at,close_line,close_seen_at"
 
 _details = utils.UpstreamCache(ttl=60)
-_games = utils.UpstreamCache(ttl=300)
+_games = utils.UpstreamCache(ttl=60)
 
 
 def _pages(query) -> list[dict]:
@@ -52,7 +52,7 @@ def _usable_lines(game_date: str, matchup_key: str, columns: str):
     return (
         utils.supabase.table("nfl_player_prop_odds").select(columns)
         .eq("game_date", game_date).eq("matchup_key", matchup_key)
-        .eq("market_shape", "line").eq("is_active", True)
+        .in_("bookmaker_id", BOOKS).eq("market_shape", "line").eq("is_active", True)
         .eq("is_stale_pregame_price", False).eq("is_main_line", True)
     )
 
@@ -87,6 +87,8 @@ def current_lines(rows: list[dict]) -> tuple[dict, datetime | None]:
     cells: dict[tuple, list[tuple]] = {}
     names: dict[str, str] = {}
     for row in rows:
+        if not row["starts_at"]:
+            continue
         starts_at = datetime.fromisoformat(row["starts_at"])
         first = datetime.fromisoformat(row["provider_timestamp"])
         last = row["last_provider_timestamp"] and datetime.fromisoformat(row["last_provider_timestamp"])
@@ -120,12 +122,12 @@ def _primary_book(books: dict) -> str:
     return min(books, key=lambda book: (not books[book]["posted"], BOOKS.index(book)))
 
 
-def _recent_games(season: nflverse.Season, key: str, team: str, before: str) -> list[tuple]:
+def _recent_games(season: nflverse.Season, entries: list, team: str, before: str) -> list[tuple]:
     """The team's last games, each with this player's own game from that week.
 
     Week, not game, so a player who changed teams keeps earlier results.
     """
-    own = {entry.game.week: entry for entry in season.players[key]}
+    own = {entry.game.week: entry for entry in entries}
     games = [game for game in season.team_games.get(team, []) if game.game_date < before]
     return [(own[game.week].game if game.week in own else game, own.get(game.week))
             for game in games[-HISTORY_GAMES:]]
@@ -137,7 +139,7 @@ def _history(recent: list[tuple], team: str, market: str, closes: dict, key: str
         side = entry.team if entry else team
         close = closes.get((game.game_date, game.matchup_key, key, market))
         history.append({
-            "week": game.week, "date": game.game_date,
+            "week": game.week, "round": game.round, "date": game.game_date,
             "opponent": game.opponent(side), "home": game.home == side,
             "result": entry.results[market] if entry else None,
             "close": float(close["close_line"]) if close else None,
@@ -160,13 +162,14 @@ async def _build_detail(matchup: dict) -> dict:
         logger.warning("NFL props page has no history for %s: %s", matchup_key, exc)
         season = None
 
-    # A player whose latest team isn't in this game is a name we can't trust.
+    # A player whose latest team isn't in this game is a name we can't trust. Only
+    # earlier games count, so playing in this one doesn't change its own page.
     recent: dict[str, tuple[str, str, list[tuple]]] = {}
     for key in sorted({key for key, _ in lines}):
-        entries = season.players.get(key) if season else None
+        entries = [entry for entry in season.players.get(key, []) if entry.game.game_date < game_date] if season else []
         if entries and entries[-1].team in (away, home):
             team = entries[-1].team
-            recent[key] = (team, entries[-1].position, _recent_games(season, key, team, game_date))
+            recent[key] = (team, entries[-1].position, _recent_games(season, entries, team, game_date))
         elif season:
             logger.warning("No nflverse match for prop player %r in %s", key, matchup_key)
     wanted = {game.game_id: game for _, _, games in recent.values() for game, _ in games}
@@ -188,7 +191,8 @@ async def _build_detail(matchup: dict) -> dict:
         })
     return {
         "gameId": str(matchup["gameId"]), "matchupKey": matchup_key, "date": game_date,
-        "time": matchup["time"], "week": matchup["week"], "gameStatus": matchup["gameStatus"],
+        "time": matchup["time"], "gameStatus": matchup["gameStatus"],
+        "week": matchup["week"], "weekLabel": matchup["weekLabel"], "seasonType": matchup["seasonType"],
         "away": {"abbreviation": away, "name": nfl.NFL_TEAM_NAMES.get(away, away)},
         "home": {"abbreviation": home, "name": nfl.NFL_TEAM_NAMES.get(home, home)},
         "linesSeenAt": newest.isoformat() if newest else None,
@@ -202,25 +206,35 @@ def _require_database() -> None:
         raise HTTPException(status_code=503, detail="NFL props are not configured")
 
 
+async def _week() -> list[dict]:
+    """This week's games. An ESPN failure also comes back empty, but leaves nothing cached."""
+    games = await nfl.get_current_week_games()
+    if not games and nfl.cache.get("weekly") is None:
+        raise HTTPException(status_code=503, detail="NFL schedule is temporarily unavailable")
+    return games
+
+
 @router.get("/games")
 async def props_games():
     """This week's games, in kickoff order, and whether each has lines yet."""
     _require_database()
 
     async def load():
-        games = []
-        for matchup in await nfl.get_current_week_games():
-            away, home = matchup["away"]["abbreviation"], matchup["home"]["abbreviation"]
-            games.append({
-                "gameId": str(matchup["gameId"]), "matchupKey": f"{away}@{home}",
-                "date": matchup["date"], "time": matchup["time"],
-                "week": matchup["week"], "gameStatus": matchup["gameStatus"],
-                "hasLines": await asyncio.to_thread(has_lines, matchup["date"], f"{away}@{home}"),
-            })
-        return games
+        week = await _week()
+        keys = [f"{game['away']['abbreviation']}@{game['home']['abbreviation']}" for game in week]
+        posted = await asyncio.gather(*(
+            asyncio.to_thread(has_lines, game["date"], key) for game, key in zip(week, keys)
+        ))
+        return [{
+            "gameId": str(game["gameId"]), "matchupKey": key, "date": game["date"], "time": game["time"],
+            "week": game["week"], "weekLabel": game["weekLabel"], "seasonType": game["seasonType"],
+            "gameStatus": game["gameStatus"], "hasLines": lines,
+        } for game, key, lines in zip(week, keys, posted)]
 
     try:
         return await _games.fetch("week", load)
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.exception("NFL props game list failed")
         raise HTTPException(status_code=503, detail="NFL props are temporarily unavailable") from exc
@@ -229,7 +243,7 @@ async def props_games():
 @router.get("/{game_id}")
 async def props_for_game(game_id: str):
     _require_database()
-    matchup = next((game for game in await nfl.get_current_week_games()
+    matchup = next((game for game in await _week()
                     if str(game.get("gameId")) == game_id), None)
     if matchup is None:
         raise HTTPException(status_code=404, detail="NFL game not found in the current week")

@@ -54,6 +54,7 @@ NAME_ALIASES = {
     "cameron skattebo": "cam skattebo",
     "cameron ward": "cam ward",
     "chigoziem okonkwo": "chig okonkwo",
+    "drew ogletree": "andrew ogletree",
     "joshua palmer": "josh palmer",
     "kenneth gainwell": "kenny gainwell",
     "zonovan knight": "bam knight",
@@ -88,9 +89,13 @@ class Game:
     game_id: str
     game_date: str
     week: int
-    regular_season: bool
+    round: str  # REG, WC, DIV, CON or SB
     away: str
     home: str
+
+    @property
+    def regular_season(self) -> bool:
+        return self.round == "REG"
 
     @property
     def matchup_key(self) -> str:
@@ -148,7 +153,7 @@ def parse_schedule(content: bytes) -> dict[str, Game]:
     return {
         row["game_id"]: Game(
             game_id=row["game_id"], game_date=row["gameday"], week=int(row["week"]),
-            regular_season=row["game_type"] == "REG",
+            round=row["game_type"],
             away=_team(row["away_team"]), home=_team(row["home_team"]),
         )
         for row in _rows(content)

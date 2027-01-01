@@ -25,6 +25,7 @@ GAMES = [
 ]
 MATCHUP = {
     "gameId": "401", "date": "2026-09-27", "time": "1:00 PM ET", "week": 3, "gameStatus": 1,
+    "weekLabel": "WK3", "seasonType": "regular-season",
     "away": {"abbreviation": "CHI"}, "home": {"abbreviation": "MIN"},
 }
 
@@ -107,7 +108,7 @@ def test_allowed_averages_stop_before_the_game_being_viewed(season):
 
 def test_playoff_games_are_history_but_not_part_of_the_allowed_average():
     schedule = nflverse.parse_schedule(schedule_file())
-    playoff = nflverse.Game("2026_19_CHI_MIN", "2027-01-10", 19, False, "CHI", "MIN")
+    playoff = nflverse.Game("2026_19_CHI_MIN", "2027-01-10", 19, "WC", "CHI", "MIN")
     rows = nflverse.parse_stats(packed(STATS + [stat("2026_19_CHI_MIN", "Rome Odunze", "CHI", receiving_yards=200)]))
     season = nflverse.build_season(rows, schedule | {playoff.game_id: playoff})
     assert season.players["rome odunze"][-1].game.week == 19
@@ -258,9 +259,9 @@ def test_a_row_joins_the_line_results_closes_and_opponent(site):
     }
     assert row["allowed"] == {"perGame": 55.0, "rank": 2, "teams": 4}, "Chicago's defense, not Minnesota's"
     assert row["games"] == [
-        {"week": 1, "date": "2026-09-13", "opponent": "CHI", "home": False,
+        {"week": 1, "round": "REG", "date": "2026-09-13", "opponent": "CHI", "home": False,
          "result": 80.0, "close": 75.5, "closeAgeMinutes": 20},
-        {"week": 2, "date": "2026-09-20", "opponent": "LAR", "home": True,
+        {"week": 2, "round": "REG", "date": "2026-09-20", "opponent": "LAR", "home": True,
          "result": 60.0, "close": 65.5, "closeAgeMinutes": 360},
     ]
     assert body["historyAvailable"] and body["linesSeenAt"] == "2026-09-27T14:00:00+00:00"
@@ -306,6 +307,30 @@ def test_lines_still_show_when_nflverse_has_never_loaded(site, monkeypatch):
     body = get().json()
     assert body["historyAvailable"] is False
     assert body["rows"][0]["books"]["draftkings"]["line"] == 70.5
+
+
+def test_playing_in_the_game_does_not_change_its_own_page(site, monkeypatch):
+    site["nfl_player_prop_odds"] = [price("New Guy"), price(id=2)]
+    before = get().json()
+    played = STATS + [stat("2026_03_CHI_MIN", name, "MIN", receiving_yards=99) for name in ("New Guy", "Justin Jefferson")]
+    season = nflverse.build_season(nflverse.parse_stats(packed(played)), nflverse.parse_schedule(schedule_file()))
+    monkeypatch.setattr(nflverse, "load_season", AsyncMock(return_value=season))
+    monkeypatch.setattr(page, "_details", utils.UpstreamCache(ttl=60))
+    assert get().json() == before
+
+
+def test_other_books_and_rows_without_a_kickoff_are_ignored(site):
+    site["nfl_player_prop_odds"] += [price(id=3, bookmaker_id="betmgm"), price("No Kickoff", id=4, starts_at=None)]
+    [row] = get().json()["rows"]
+    assert list(row["books"]) == ["draftkings"]
+
+
+def test_an_espn_outage_is_a_503_and_is_not_cached(site, monkeypatch):
+    monkeypatch.setattr(nfl, "cache", utils.Cache({"weekly": 60}))
+    nfl.get_current_week_games.return_value = []
+    assert (get().status_code, get("games").status_code) == (503, 503)
+    nfl.cache.set("weekly", [])
+    assert get("games").json() == [], "no games in the offseason is not an error"
 
 
 def test_every_page_of_rows_is_read(site):
