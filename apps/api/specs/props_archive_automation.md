@@ -1,6 +1,6 @@
 # Nightly NBA props export to S3
 
-_Created: 2026-12-31. Status: steps 1 to 3 of the build order are done. The schedule is still off._
+_Created: 2026-12-31. Status: live, with the schedule on since 2027-01-01._
 
 Follows `props_parquet_archive.md`, which covers the archive, the closing-lines
 table and the trim. Today a person has to export, sync to S3, verify and trim
@@ -120,9 +120,9 @@ Upgrade by 2027-06-01, or accept that the laptop has the only copy.
 3. Done 2027-01-01: Terraform, then one run by hand. It added December 28–30 in
    5 seconds, using 331 MB of memory, and the files were identical to a local
    export of the same dates.
-4. Break it on purpose, with a wrong password, and confirm the failure email
-   arrives.
-5. Turn on the schedule.
+4. Done 2027-01-01: pointed the Lambda at a password that doesn't exist. It
+   failed, retried twice, and the email arrived. AWS's emails can land in spam.
+5. Done 2027-01-01: the schedule and the 26-hour alarm are on.
 
 ## Not included
 
