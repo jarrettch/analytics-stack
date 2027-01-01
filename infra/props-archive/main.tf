@@ -105,6 +105,7 @@ data "archive_file" "package" {
   type        = "zip"
   source_dir  = "${path.module}/build"
   output_path = "${path.module}/package.zip"
+  excludes    = ["requirements.txt"] # only there for the check below
 }
 
 resource "aws_cloudwatch_log_group" "lambda" {
@@ -173,6 +174,16 @@ resource "aws_lambda_function" "export" {
   }
 
   depends_on = [aws_cloudwatch_log_group.lambda, aws_iam_role_policy.lambda]
+
+  lifecycle {
+    precondition {
+      condition = alltrue([
+        for source in ["handler.py", "requirements.txt", "../../scripts/archive_player_props.py"] :
+        try(filesha256("${path.module}/build/${basename(source)}"), "") == filesha256("${path.module}/${source}")
+      ])
+      error_message = "build/ is out of date. Run ./build.sh first."
+    }
+  }
 }
 
 # ---------------------------------------------------------------- schedule
@@ -247,10 +258,13 @@ resource "aws_cloudwatch_metric_alarm" "failed" {
 
 # Catches what the first alarm can't, such as a schedule that never starts.
 # Hours without a run have no data, which counts against it.
+#
+# It exists only while the schedule is on. Alarms email when their state changes,
+# so one left in ALARM all summer would stay silent when the schedule returns.
 resource "aws_cloudwatch_metric_alarm" "no_success" {
+  count               = var.schedule_enabled ? 1 : 0
   alarm_name          = "${local.name}-no-success"
   alarm_description   = "The props export hasn't succeeded in 26 hours. Check the schedule, then the logs in /aws/lambda/${local.name}."
-  actions_enabled     = var.schedule_enabled
   evaluation_periods  = 26
   datapoints_to_alarm = 26
   threshold           = 1

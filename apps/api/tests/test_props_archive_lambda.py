@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import sys
+from datetime import date
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -38,15 +39,19 @@ def lambda_module(monkeypatch):
 def test_exports_nba_to_the_archive_with_the_stored_password(lambda_module, monkeypatch):
     archive = MagicMock(return_value=[])
     monkeypatch.setattr(lambda_module, "archive", archive)
+    monkeypatch.setattr(lambda_module, "last_settled", lambda now: date(2026, 12, 30))
 
     lambda_module.handler({}, None)
 
+    lambda_module.boto3.client("ssm").get_parameter.assert_called_once_with(
+        Name="/props-archive/db-password", WithDecryption=True)
     connection = lambda_module.psycopg.connect.call_args.kwargs
     assert (connection["user"], connection["password"], connection["sslmode"]) == (
         "props_archiver.ref", "secret", "require")
     source, store = archive.call_args.args
     assert source.table.as_string() == '"public"."nba_player_prop_odds"'
     assert str(store) == "s3://archive/props/league=nba"
+    assert archive.call_args.kwargs["until"] == date(2026, 12, 30), "unsettled dates must be left out"
     # Never starts a new archive: a missing manifest has to fail.
     assert "new" not in archive.call_args.kwargs
 

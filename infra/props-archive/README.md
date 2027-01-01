@@ -26,7 +26,7 @@ db_user     = "props_archiver.<project ref>"
 Then store the password for `props_archiver`, which Terraform never sees:
 
 ```bash
-read -rs "PW?Password: " && aws ssm put-parameter --region us-east-2 \
+printf "Password: "; read -rs PW; aws ssm put-parameter --region us-east-2 \
   --name /props-archive/db-password --type SecureString --overwrite --value "$PW"; unset PW
 ```
 
@@ -40,7 +40,7 @@ terraform apply deploy.tfplan
 ```
 
 Rerun `build.sh` after changing `handler.py`, `requirements.txt` or
-`scripts/archive_player_props.py`.
+`scripts/archive_player_props.py`. Terraform refuses to deploy an old build.
 
 ## Run it now
 
@@ -51,6 +51,7 @@ aws logs tail /aws/lambda/props-archive --since 1h
 
 ## Turn the schedule on or off
 
-Set `schedule_enabled` in `private.auto.tfvars` and deploy. It also controls the
-"no success in 26 hours" email. Turn it off in the summer, once the last NBA rows
+Set `schedule_enabled` in `private.auto.tfvars` and deploy. It also creates or
+removes the "no success in 26 hours" alarm. Before turning it back on, run the
+Lambda once by hand, or that alarm emails right away. Turn it off in the summer, once the last NBA rows
 are trimmed, because an empty table fails the run.
