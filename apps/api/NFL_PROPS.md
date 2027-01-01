@@ -10,6 +10,11 @@ per run of unchanged state, and
 `20270101010000_match_prop_repeats_per_market.sql` makes that check work for
 FanDuel; see `NBA_PROPS.md`.
 
+Each sweep requests nine markets: receptions, receiving yards, rushing yards,
+carries, passing yards, pass attempts, completions, passing touchdowns and
+anytime touchdown scorer. The list is `MARKETS` in
+`routers/nfl_player_props.py`.
+
 The API server needs `SHARP_API_KEY`, `SUPABASE_URL`, the service-role
 `SUPABASE_KEY`, and `CRON_SECRET`. `SHARPAPI_KEY` is also accepted for the provider
 key. These credentials stay on the API server. GitHub's `production` environment

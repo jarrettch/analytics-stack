@@ -16,3 +16,5 @@ export * from "./lib/collegeFilters";
 export * from "./lib/slatePrep";
 export * from "./lib/tennisBoard";
 export * from "./lib/plo5Rankings";
+export * from "./lib/nflProps";
+export * from "./NflPropsBoard";

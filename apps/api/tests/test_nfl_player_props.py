@@ -74,6 +74,16 @@ def collect():
     return asyncio.run(props.collect_player_props("run-123-nfl", NOW))
 
 
+def test_the_sweep_requests_exactly_these_markets(collector):
+    collect()
+    requested = [call.args[1] for call in props.fetch_sharp_odds.await_args_list]
+    assert sorted(requested) == [
+        "anytime_touchdown_scorer", "player_passing_attempts", "player_passing_completions",
+        "player_passing_touchdowns", "player_passing_yards", "player_receiving_yards",
+        "player_receptions", "player_rushing_attempts", "player_rushing_yards",
+    ]
+
+
 def test_complete_sweep_has_one_atomic_write_and_shared_id(collector):
     result = collect()
     assert result["success"]
