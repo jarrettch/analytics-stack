@@ -55,12 +55,15 @@ the second one.
 
 ## Access
 
-- **Postgres:** a new role, `props_archiver`, that can only read
-  `nba_player_prop_odds`. It needs a select grant and its own row-level security
+- **Postgres:** a new role, `props_archiver`, that can read
+  `nba_player_prop_odds` and none of our other tables. It needs a select grant and its own row-level security
   policy on that table; today's only policy is for `service_role`. It connects
   as `props_archiver.<project ref>` through the session pooler, because the
   direct connection needs IPv6. The migration creates it without a password;
-  that is set by hand.
+  that is set by hand. One exception: Supabase lets every login reach `pg_net`'s
+  tables, which hold the GitHub dispatch token for a moment each time a collector
+  is started, and that can't be revoked. The token can only run Actions on this
+  repo. Treat this password as equally private.
 - **Password:** an encrypted Parameter Store value, also set by hand, so it
   never reaches git or Terraform's state.
 - **Lambda:** can read that one value, read and write under `props/`, and write

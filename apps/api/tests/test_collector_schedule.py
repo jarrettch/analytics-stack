@@ -49,6 +49,12 @@ KEEPALIVE = re.compile(
     r"\$job\$select ops\.ping_render\(array\[(?P<hours>[^\]]*)\]\)\$job\$\s*\)"
 )
 
+SAVE_LINES = re.compile(
+    r"cron\.schedule\(\s*'save-nba-player-prop-lines',\s*'(?P<expr>[^']+)',\s*"
+    r"\$job\$select ops\.save_nba_player_prop_lines\(\(now\(\) at time zone 'America/New_York'\)::date - 1\) "
+    r"where ops\.in_et_hours\(now\(\), array\[(?P<hours>[^\]]*)\]\)\$job\$\s*\)"
+)
+
 
 def cron_calls(sql: str) -> list[re.Match]:
     return sorted([*JOB.finditer(sql), *UNSCHEDULE.finditer(sql)], key=lambda m: m.start())
@@ -233,3 +239,12 @@ def test_render_keepalive_fires_every_ten_minutes_during_collection_hours():
         if firings.get(et_day, []) != expected_by_day.get(et_day, []):
             wrong[et_day.isoformat()] = firings.get(et_day, [])
     assert wrong == {}
+
+
+def test_nba_lines_are_saved_once_a_night_at_4am_across_both_dst_changes():
+    match = [m for path in MIGRATIONS for m in SAVE_LINES.finditer(path.read_text())][-1]
+    start, end = date(2026, 10, 24), date(2027, 11, 14)
+    firings = et_firings(match["expr"], {int(h) for h in match["hours"].split(",")}, start, end)
+
+    days = [start + timedelta(days=offset) for offset in range(1, (end - start).days)]
+    assert {day: firings.get(day) for day in days} == {day: ["04:00"] for day in days}
