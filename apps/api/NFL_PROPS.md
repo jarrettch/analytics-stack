@@ -102,10 +102,25 @@ shared request limiter also serializes callers in a single API process.
 Multiple API workers or separate services sharing this key need a shared
 limiter before running concurrent collectors.
 
-Observed closes use the latest `provider_timestamp` before `starts_at`, filtered
-to active, non-stale rows for that game. `implied_probability` includes vig.
+Observed closes follow the last-confirmed rule under "Saved opening and closing
+lines" below, filtered to active, non-stale rows for that game. `implied_probability` includes vig.
 Scorer markets have no complementary No price. Display, settlement, and CLV
 computation are deferred. NFL main-line collection is unchanged.
+
+## Saved opening and closing lines
+
+`nfl_player_prop_lines` holds one row per game, player, over/under market and
+book, with the opening and closing line and prices. A pg_cron job fills in the
+previous day at 4:00 a.m. ET. The raw rows stay in `nfl_player_prop_odds`.
+
+The close is the line **last confirmed** before kickoff. A line that moves away
+and comes back extends its original row, so taking the latest
+`provider_timestamp` picks the line in between. `close_seen_at` says how old the
+close was; `close_over_seen_at` and `close_under_seen_at` say it per side.
+Anytime touchdowns have no line and aren't saved.
+
+To rebuild one date: `select ops.save_nfl_player_prop_lines('2026-12-28');`.
+Test with `supabase/tests/save_nfl_player_prop_lines_test.sql`.
 
 Run the Python coverage with:
 

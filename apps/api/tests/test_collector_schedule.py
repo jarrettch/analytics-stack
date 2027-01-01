@@ -50,8 +50,8 @@ KEEPALIVE = re.compile(
 )
 
 SAVE_LINES = re.compile(
-    r"cron\.schedule\(\s*'save-nba-player-prop-lines',\s*'(?P<expr>[^']+)',\s*"
-    r"\$job\$select ops\.save_nba_player_prop_lines\(\(now\(\) at time zone 'America/New_York'\)::date - 1\) "
+    r"cron\.schedule\(\s*'save-(?P<league>nba|nfl)-player-prop-lines',\s*'(?P<expr>[^']+)',\s*"
+    r"\$job\$select ops\.save_(?P=league)_player_prop_lines\(\(now\(\) at time zone 'America/New_York'\)::date - 1\) "
     r"where ops\.in_et_hours\(now\(\), array\[(?P<hours>[^\]]*)\]\)\$job\$\s*\)"
 )
 
@@ -241,8 +241,11 @@ def test_render_keepalive_fires_every_ten_minutes_during_collection_hours():
     assert wrong == {}
 
 
-def test_nba_lines_are_saved_once_a_night_at_4am_across_both_dst_changes():
-    match = [m for path in MIGRATIONS for m in SAVE_LINES.finditer(path.read_text())][-1]
+@pytest.mark.parametrize("league", ["nba", "nfl"])
+def test_lines_are_saved_once_a_night_at_4am_across_both_dst_changes(league: str):
+    match = [
+        m for path in MIGRATIONS for m in SAVE_LINES.finditer(path.read_text()) if m["league"] == league
+    ][-1]
     start, end = date(2026, 10, 24), date(2027, 11, 14)
     firings = et_firings(match["expr"], {int(h) for h in match["hours"].split(",")}, start, end)
 
