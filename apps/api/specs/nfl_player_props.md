@@ -346,7 +346,9 @@ sweep would each insert.
 
 `selection_id` is the fix and needs no `NULLS NOT DISTINCT`: verified non-null
 and unique per row across both market shapes and both books, and it already
-encodes market, line, and side. It is therefore `not null` in the schema, and
+encodes market, line, and side. (Wrong for FanDuel, found 2026-12-31: one id
+covers a player's over or under in every market. The repeat check now also
+matches the market.) It is therefore `not null` in the schema, and
 **the collector must reject and log any row lacking one** — a null would
 silently disable dedup for that row.
 

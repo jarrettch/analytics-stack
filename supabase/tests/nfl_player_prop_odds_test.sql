@@ -1,4 +1,4 @@
--- Run after the NFL props migrations through 20261212000000_collapse_player_prop_repeats.sql
+-- Run after the NFL props migrations through 20270101010000_match_prop_repeats_per_market.sql
 -- against a disposable PostgreSQL database. All fixture observations are rolled back.
 begin;
 
@@ -15,6 +15,12 @@ declare
         "line": null, "side": null, "american_odds": 500,
         "is_main_line": true, "is_alternate_line": false, "is_active": true,
         "is_stale_pregame_price": false, "provider_timestamp": "2026-09-20T15:59:00Z"
+    }'::jsonb;
+    shared jsonb := observation || '{
+        "selection_id": "test-shared", "bookmaker_id": "fanduel",
+        "market_type": "player_receiving_yards", "market_shape": "line",
+        "selection_name": "Justin Jefferson", "selection_raw": "Over",
+        "provider_player_name": "Justin Jefferson", "side": "over", "line": 74.5
     }'::jsonb;
     batch jsonb;
     inserted integer;
@@ -42,6 +48,17 @@ begin
                          "captured_at": "2026-09-20T16:45:00Z",
                          "provider_timestamp": "2026-09-20T16:44:00Z"}'::jsonb)) = 1,
         'a price returning to an earlier value must start a new run';
+
+    -- FanDuel uses one selection_id for a player's over in every market.
+    assert public.append_nfl_player_prop_odds(jsonb_build_array(
+        shared, shared || '{"market_type": "player_receptions", "line": 5.5}'::jsonb)) = 2;
+    assert public.append_nfl_player_prop_odds(jsonb_build_array(
+        shared || '{"collection_id": "test-shared-sweep", "captured_at": "2026-09-20T16:30:00Z",
+                    "provider_timestamp": "2026-09-20T16:29:00Z"}'::jsonb,
+        shared || '{"collection_id": "test-shared-sweep", "captured_at": "2026-09-20T16:30:00Z",
+                    "provider_timestamp": "2026-09-20T16:29:00Z", "market_type": "player_receptions",
+                    "line": 6.5}'::jsonb)) = 1,
+        'with a shared selection_id, only the market that changed adds a row';
 
     select count(*) into rows_before from public.nfl_player_prop_odds;
     begin

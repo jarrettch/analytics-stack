@@ -6,7 +6,9 @@ deploying the API. The migration creates the append-only table and the atomic
 `20261025010000_revoke_nfl_props_append_from_clients.sql` then removes the
 function from `anon` and `authenticated`, which Supabase's default privileges
 had granted. `20261212000000_collapse_player_prop_repeats.sql` stores one row
-per run of unchanged state; see `NBA_PROPS.md`.
+per run of unchanged state, and
+`20270101010000_match_prop_repeats_per_market.sql` makes that check work for
+FanDuel; see `NBA_PROPS.md`.
 
 The API server needs `SHARP_API_KEY`, `SUPABASE_URL`, the service-role
 `SUPABASE_KEY`, and `CRON_SECRET`. `SHARPAPI_KEY` is also accepted for the provider
