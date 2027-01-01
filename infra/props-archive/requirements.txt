@@ -1,0 +1,6 @@
+# The Lambda's packages. boto3 comes with the runtime. Keep duckdb the same as
+# in scripts/archive_player_props.py, or the same rows may give different files.
+duckdb==2.0.1
+psycopg[binary]==3.3.11
+python-dotenv==1.2.5
+tzdata==2026.6

@@ -1,0 +1,9 @@
+# The repo is public: bucket name, database host and alert email stay out of it.
+*.tfvars
+*.tfvars.json
+*.tfbackend
+*.tfplan
+*.tfstate*
+.terraform/
+build/
+package.zip

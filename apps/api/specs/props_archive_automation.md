@@ -1,6 +1,6 @@
 # Nightly NBA props export to S3
 
-_Created: 2026-12-31. Status: step 1 of the build order is done._
+_Created: 2026-12-31. Status: live, with the schedule on since 2027-01-01._
 
 Follows `props_parquet_archive.md`, which covers the archive, the closing-lines
 table and the trim. Today a person has to export, sync to S3, verify and trim
@@ -42,7 +42,8 @@ A night with no new dates counts as a success. An empty table or a missing
 manifest doesn't: either one fails the run. Without that, a permissions mistake
 would look like a quiet night forever, because row-level security returns zero
 rows rather than an error. The table really will be empty in the offseason, so
-turn off the schedule and the 26-hour alarm after the last trim in the summer.
+turn off the schedule and the 26-hour alarm after the last trim in the summer
+(one setting, `schedule_enabled`).
 
 **`COPY` replaces the paged REST reads**, in the script as well as the Lambda.
 The count and rows come from one read-only snapshot, so the recount, retry,
@@ -77,8 +78,8 @@ Two CloudWatch alarms send email:
 
 - **The Lambda failed.** Fires within minutes of a crash or timeout, and again
   each night it fails.
-- **No success for 26 hours.** Each successful run records a metric. This
-  catches what the first can't, such as a schedule that never starts. It is
+- **No success for 26 hours.** Counts runs minus failures, which AWS already
+  records for every Lambda. This catches what the first can't, such as a schedule that never starts. It is
   26 one-hour periods, with missing data counted as a failure.
 
 A failure loses nothing: raw rows stay in Postgres for at least two weeks, and
@@ -93,7 +94,7 @@ kept in the same bucket, with S3 locking, under a prefix the Lambda can't
 reach. Applied by hand from the laptop.
 
 The Lambda is Python 3.13 on arm64 with 1 GB of memory and a five-minute
-timeout. If it fails, Lambda tries twice more. The package is about 25 MB
+timeout. If it fails, Lambda tries twice more. The package is about 27 MB
 zipped, under the 50 MB limit for a direct upload, so it needs no container
 image. Build it for `manylinux_2_28`: `manylinux2014` silently installs DuckDB
 1.2 instead of 2.0. Pin DuckDB to the same version in the Lambda and the
@@ -114,12 +115,14 @@ Upgrade by 2027-06-01, or accept that the laptop has the only copy.
 
 1. Done 2026-12-31: the exporter uses `COPY` and reads and writes S3. All 12
    dates in both Postgres and the archive came out identical.
-2. Migration: the read-only role and the nightly lines job.
-3. Terraform, then run the Lambda by hand. Compare its files with a local
+2. Done 2026-12-31: the read-only role and the nightly lines job are in
+   production, and lines are saved through December 30.
+3. Done 2027-01-01: Terraform, then one run by hand. It added December 28–30 in
+   5 seconds, using 331 MB of memory, and the files were identical to a local
    export of the same dates.
-4. Break it on purpose, with a wrong password, and confirm the failure email
-   arrives.
-5. Turn on the schedule.
+4. Done 2027-01-01: pointed the Lambda at a password that doesn't exist. It
+   failed, retried twice, and the email arrived. AWS's emails can land in spam.
+5. Done 2027-01-01: the schedule and the 26-hour alarm are on.
 
 ## Not included
 
