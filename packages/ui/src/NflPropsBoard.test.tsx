@@ -29,7 +29,7 @@ describe("NflPropsBoard", () => {
   it("compares with the current line, and says so, when past lines are missing", () => {
     const html = render([row({ games: games(null) })])
     expect(html).toContain("0 of 5 over")
-    expect(html).toContain("enough past lines")
+    expect(html).toContain("We have no past lines")
   })
 
   it("marks a pulled line and names FanDuel when it's the only book", () => {

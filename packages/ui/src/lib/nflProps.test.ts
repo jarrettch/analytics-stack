@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest"
 
 import {
-  allowedRank, barCaps, describeGame, hasWeeklyLines, margin, oldCloses, openingGame, overCount, postedMarkets,
-  rowsForView, sortRows, weekShort, type NflPropGame, type NflPropMarket, type NflPropRow, type NflPropsListGame,
+  allowedRank, barCaps, describeGame, margin, oldCloses, openingGame, overCount, postedMarkets,
+  rowsForView, sortRows, weekShort, weeklyLines, type NflPropGame, type NflPropMarket, type NflPropRow, type NflPropsListGame,
 } from "./nflProps"
 
 const game = (result: number | null, close: number | null, extra: Partial<NflPropGame> = {}): NflPropGame => ({
@@ -74,10 +74,13 @@ describe("choosing rows", () => {
     expect(postedMarkets(rows)).toEqual(["player_passing_yards", "player_rushing_yards", "player_receiving_yards", "player_receptions"])
   })
 
-  it("needs five games with saved lines before comparing week by week", () => {
-    const four = row("A", "RB", "player_rushing_attempts", 15.5, [...Array(4).fill(game(10, 9.5)), game(10, null)])
-    const five = row("B", "RB", "player_rushing_attempts", 15.5, Array(5).fill(game(10, 9.5)))
-    expect([hasWeeklyLines([four]), hasWeeklyLines([four, five])]).toEqual([false, true])
+  it("tells a newly collected stat from the early weeks of a season", () => {
+    const carries = (games: NflPropGame[]) => weeklyLines([row("A", "RB", "player_rushing_attempts", 15.5, games)])
+    expect(carries(Array(10).fill(game(10, null)))).toBe("none")
+    expect(carries([...Array(6).fill(game(10, null)), ...Array(4).fill(game(10, 9.5))])).toBe("few")
+    expect(carries([...Array(5).fill(game(10, null)), ...Array(5).fill(game(10, 9.5))])).toBe("most")
+    expect(carries([game(10, 9.5)])).toBe("most")
+    expect(carries([game(null, null)])).toBe("most")
   })
 })
 
@@ -98,9 +101,9 @@ describe("sorting", () => {
 it("caps bars at the 90th percentile per stat and skips stats with nothing to compare", () => {
   const big = row("A", "WR", "player_receiving_yards", 50, [...Array(9).fill(game(60, 50)), game(250, 50)])
   const noLines = row("A", "WR", "player_receptions", 5, [game(6, null)])
-  expect(barCaps([big, noLines], "week")).toEqual({ player_receiving_yards: 200 })
+  expect(barCaps([big, noLines], "week")).toEqual({ player_receiving_yards: 10 })
   expect(barCaps([row("B", "WR", "player_receiving_yards", 50, [...Array(18).fill(game(60, 50)), game(250, 50), game(61, 50)])], "week"))
-    .toEqual({ player_receiving_yards: 11 })
+    .toEqual({ player_receiving_yards: 10 })
 })
 
 it("words defense ranks from the nearer end and marks only the top five", () => {
@@ -112,6 +115,8 @@ it("words defense ranks from the nearer end and marks only the top five", () => 
   expect(rank(27)).toEqual({ text: "6th fewest", tone: null })
   expect(rank(31)).toEqual({ text: "2nd fewest", tone: "fewest" })
   expect(rank(32)).toEqual({ text: "fewest", tone: "fewest" })
+  // Three teams tied for 3rd fewest.
+  expect(allowedRank({ rank: 28, fewestRank: 3, teams: 32 })).toEqual({ text: "3rd fewest", tone: "fewest" })
 })
 
 it("opens on the next game with lines, then the next game, then the last one played", () => {

@@ -5,7 +5,7 @@ import Link from "next/link";
 import { ArrowLeft, ListChecks } from "lucide-react";
 import { NflPropsPanel, openingGame, type NflPropsListGame } from "@repo/ui";
 
-const API = process.env.NEXT_PUBLIC_API_URL;
+const API = process.env.NEXT_PUBLIC_API_URL ?? "";
 
 type GamesState = { kind: "loading" } | { kind: "error" } | { kind: "ready"; games: NflPropsListGame[] };
 
@@ -16,7 +16,7 @@ const dayOf = (game: NflPropsListGame) =>
 
 function optionLabel(game: NflPropsListGame): string {
   const when = game.gameStatus === 3 ? "final" : game.gameStatus === 2 ? "live" : game.time;
-  return `${game.matchupKey.replace("@", " @ ")}, ${when}${game.hasLines ? "" : " (no lines yet)"}`;
+  return `${game.matchupKey.replace("@", " @ ")}, ${when}${game.hasLines ? "" : game.gameStatus === 1 ? " (no lines yet)" : " (no lines)"}`;
 }
 
 export default function PropsPage() {

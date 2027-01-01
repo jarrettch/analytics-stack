@@ -2,8 +2,8 @@
 
 import { useEffect, useMemo, useState } from "react"
 import {
-  NFL_PROP_MARKETS, allowedRank, barCaps, describeGame, hasWeeklyLines, margin, oldCloses, overCount, plain,
-  postedMarkets, primaryLine, rowId, rowsForView, signed, sortRows, weekLabel, weekShort,
+  NFL_PROP_MARKETS, allowedRank, barCaps, describeGame, margin, oldCloses, overCount, plain,
+  postedMarkets, primaryLine, rowId, rowsForView, signed, sortRows, weekLabel, weekShort, weeklyLines,
   type NflPropBook, type NflPropGame, type NflPropMarket, type NflPropMode, type NflPropRow, type NflPropSort,
   type NflPropView, type NflPropsDetail,
 } from "./lib/nflProps"
@@ -106,13 +106,14 @@ function Strip({ row, mode, cap, onTip }: {
 }
 
 const CHART_HEIGHT = 168
+const hasCloses = (row: NflPropRow) => row.games.some((game) => game.close !== null)
 
-function GameChart({ row }: { row: NflPropRow }) {
+function GameChart({ row, mode }: { row: NflPropRow; mode: NflPropMode }) {
   const line = primaryLine(row).line
   const top = Math.max(line, 1, ...row.games.flatMap((game) => [game.result ?? 0, game.close ?? 0]))
   const at = (value: number) => (Math.max(0, value) / top) * CHART_HEIGHT
   return (
-    <div role="img" aria-label={row.games.map((game) => describeGame(row, game, "week")).join(". ")}>
+    <div role="img" aria-label={row.games.map((game) => describeGame(row, game, mode)).join(". ")}>
       <div className="relative mt-7 flex border-b border-[#555]" style={{ height: CHART_HEIGHT }}>
         {row.games.map((game) => {
           const bar = game.result === null ? 0 : Math.max(2, at(game.result))
@@ -124,7 +125,7 @@ function GameChart({ row }: { row: NflPropRow }) {
               {game.result !== null && (
                 <div
                   className="absolute left-1/2 w-3/5 max-w-6 -translate-x-1/2 rounded-t-[3px]"
-                  style={{ height: bar, bottom: 0, backgroundColor: resultColor(margin(row, game, "week")) }}
+                  style={{ height: bar, bottom: 0, backgroundColor: resultColor(margin(row, game, mode)) }}
                 />
               )}
               {lineAt !== null && (
@@ -148,6 +149,7 @@ function GameChart({ row }: { row: NflPropRow }) {
           <div key={game.date} className="min-w-0 flex-1">
             <div>{weekShort(game)}</div>
             <div className="max-sm:text-[10px]">{game.home ? "" : "@"}{game.opponent}</div>
+            {hasCloses(row) && <div className="text-foreground max-sm:text-[10px]">{game.close ?? "–"}</div>}
           </div>
         ))}
       </div>
@@ -170,15 +172,17 @@ function BookPrice({ book }: { book: NflPropBook | undefined }) {
     <span className="font-mono tabular-nums">
       {book.line}{" "}
       <span className="text-[13px] font-normal text-muted-foreground">
-        {book.posted
-          ? [book.over !== null && `o ${signed(book.over)}`, book.under !== null && `u ${signed(book.under)}`].filter(Boolean).join(", ")
-          : `pulled, last seen ${easternTime(book.seenAt)}`}
+        {[
+          book.over !== null && `o ${signed(book.over)}`,
+          book.under !== null && `u ${signed(book.under)}`,
+          !book.posted && `pulled, last seen ${easternTime(book.seenAt)}`,
+        ].filter(Boolean).join(", ")}
       </span>
     </span>
   )
 }
 
-function Detail({ row, opponent, id }: { row: NflPropRow; opponent: string | null; id: string }) {
+function Detail({ row, opponent, mode, id }: { row: NflPropRow; opponent: string | null; mode: NflPropMode; id: string }) {
   const played = row.games.filter((game) => game.result !== null)
   const old = oldCloses(row)
   const count = (mode: NflPropMode) => {
@@ -191,12 +195,14 @@ function Detail({ row, opponent, id }: { row: NflPropRow; opponent: string | nul
         <>
           <div className="flex flex-wrap gap-x-4 gap-y-1 text-[13px] text-muted-foreground">
             <span>{NFL_PROP_MARKETS[row.market].label} by week</span>
-            <span className="flex items-center gap-1.5"><i className="h-[3px] w-4 bg-white" />DraftKings line that week</span>
+            {hasCloses(row) && (
+              <span className="flex items-center gap-1.5"><i className="h-[3px] w-4 bg-white" />DraftKings line that week, also the bottom number</span>
+            )}
             <span className="flex items-center gap-1.5">
               <i className="w-4 border-t-2 border-dashed border-primary" />Current line, {primaryLine(row).line}
             </span>
           </div>
-          <GameChart row={row} />
+          <GameChart row={row} mode={mode} />
           {old.length > 0 && (
             <p className="mt-2 text-[13px] text-muted-foreground">
               {old.map((game) => `${weekLabel(game)}'s line was last seen ${Math.round(game.closeAgeMinutes! / 60)} hours before kickoff`).join(". ")}.
@@ -283,7 +289,7 @@ function PropRow({ row, opponent, mode, cap, open, onToggle, onTip }: {
           </span>
         ) : <span className="max-sm:hidden" />}
       </button>
-      {open && <Detail row={row} opponent={opponent} id={detailId} />}
+      {open && <Detail row={row} opponent={opponent} mode={mode} id={detailId} />}
     </>
   )
 }
@@ -307,7 +313,7 @@ function Legend() {
 export function NflPropsBoard({ detail }: { detail: NflPropsDetail }) {
   const { rows, away, home } = detail
   const [chosenView, setView] = useState<NflPropView>("all")
-  const [chosenMode, setMode] = useState<NflPropMode>("week")
+  const [chosenMode, setMode] = useState<NflPropMode | null>(null)
   const [sort, setSort] = useState<NflPropSort>("line")
   const [open, setOpen] = useState<string | null>(null)
   const [tip, setTip] = useState<Tip | null>(null)
@@ -316,8 +322,8 @@ export function NflPropsBoard({ detail }: { detail: NflPropsDetail }) {
   // A stat can disappear on a refresh or a change of game.
   const view = chosenView === "all" || markets.includes(chosenView) ? chosenView : "all"
   const shown = useMemo(() => rowsForView(rows, view), [rows, view])
-  const weekly = hasWeeklyLines(shown)
-  const mode = weekly ? chosenMode : "now"
+  const weekly = weeklyLines(shown)
+  const mode = weekly === "none" ? "now" : chosenMode ?? (weekly === "most" ? "week" : "now")
   const caps = useMemo(() => barCaps(rows, mode), [rows, mode])
 
   if (rows.length === 0) {
@@ -347,16 +353,16 @@ export function NflPropsBoard({ detail }: { detail: NflPropsDetail }) {
         <div className="flex flex-wrap gap-x-6 gap-y-3">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-[13px] text-muted-foreground" aria-hidden>Compare with</span>
-            <Segment label="Compare with" options={MODES} value={mode} onChange={setMode} disabled={weekly ? undefined : "week"} />
+            <Segment label="Compare with" options={MODES} value={mode} onChange={setMode} disabled={weekly === "none" ? "week" : undefined} />
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-[13px] text-muted-foreground" aria-hidden>Sort by</span>
             <Segment label="Sort by" options={SORTS} value={sort} onChange={setSort} />
           </div>
         </div>
-        {!weekly && detail.historyAvailable && (
+        {weekly !== "most" && mode === "now" && detail.historyAvailable && (
           <p className="text-[13px] text-muted-foreground">
-            We don&apos;t have enough past lines for this stat yet, so results are compared with the current line.
+            {weekly === "none" ? "We have no past lines for this stat yet" : "We only have a few past lines for this stat so far"}, so results are compared with the current line.
           </p>
         )}
       </div>
@@ -438,26 +444,29 @@ export function NflPropsPanel({ gameId, apiBaseUrl = "" }: { gameId: string; api
     fetch(`${apiBaseUrl}/api/nfl/props/${encodeURIComponent(gameId)}`, { signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) throw new Error(`Props feed returned ${response.status}`)
-        setState({ gameId, detail: (await response.json()) as NflPropsDetail })
+        const detail = (await response.json()) as NflPropsDetail
+        if (!controller.signal.aborted) setState({ gameId, detail })
       })
       .catch((error) => {
         if (controller.signal.aborted) return
         console.error("Failed to load NFL props:", error)
         // A failed refresh leaves the last copy on screen.
-        setState((previous) => previous.gameId === gameId && previous.detail ? previous : { gameId, failed: true })
+        setState((previous) => ({ gameId, detail: previous.gameId === gameId ? previous.detail : undefined, failed: true }))
       })
     return () => controller.abort()
   }, [apiBaseUrl, gameId, attempt])
 
   useEffect(() => {
     if (!upcoming) return
-    const timer = setInterval(() => setAttempt((n) => n + 1), REFRESH_MS)
+    const timer = setInterval(() => {
+      if (!document.hidden) setAttempt((n) => n + 1)
+    }, REFRESH_MS)
     return () => clearInterval(timer)
   }, [upcoming, gameId])
 
-  if (failed) {
+  if (failed && !detail) {
     return (
-      <div className="rounded-md border border-border bg-card px-4 py-10 text-center font-sans text-sm">
+      <div role="alert" className="rounded-md border border-border bg-card px-4 py-10 text-center font-sans text-sm">
         <p>Couldn&apos;t load props for this game.</p>
         <button
           type="button"
@@ -484,6 +493,7 @@ export function NflPropsPanel({ gameId, apiBaseUrl = "" }: { gameId: string; api
           {detail.gameStatus === 1
             ? `Lines as of ${easternTime(detail.linesSeenAt)}.`
             : `Lines stopped at kickoff. Last seen ${easternTime(detail.linesSeenAt)}.`}
+          {failed && " The latest refresh failed, so these may be out of date."}
         </p>
       )}
       <NflPropsBoard key={gameId} detail={detail} />

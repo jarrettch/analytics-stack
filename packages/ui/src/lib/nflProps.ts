@@ -42,7 +42,8 @@ export interface NflPropRow {
   market: NflPropMarket
   books: Partial<Record<NflPropBookName, NflPropBook>>
   primaryBook: NflPropBookName
-  allowed: { perGame: number; rank: number; teams: number } | null
+  /** Ties share a rank. fewestRank is missing until the API that sends it is deployed. */
+  allowed: { perGame: number; rank: number; fewestRank?: number; teams: number } | null
   /** The team's last 10 games, oldest first. */
   games: NflPropGame[]
 }
@@ -99,8 +100,6 @@ const MAIN_MARKET: Record<string, NflPropMarket> = {
   TE: "player_receiving_yards",
 }
 
-/** Weekly lines are worth comparing once some player has this many. */
-const MIN_GAMES_WITH_LINES = 5
 /** A close last seen longer before kickoff than this gets a note. */
 const OLD_CLOSE_MINUTES = 180
 const PLAYOFF_ROUNDS: Record<string, { short: string; label: string }> = {
@@ -148,9 +147,15 @@ export function postedMarkets(rows: NflPropRow[]): NflPropMarket[] {
   return MARKET_ORDER.filter((market) => rows.some((row) => row.market === market))
 }
 
-/** False for stats we only recently began collecting, whose past weeks have no lines. */
-export function hasWeeklyLines(rows: NflPropRow[]): boolean {
-  return rows.some((row) => row.games.filter((game) => margin(row, game, "week") !== null).length >= MIN_GAMES_WITH_LINES)
+/**
+ * How many past results have that week's line. "few" is a stat we only recently
+ * began collecting. Measured as a share, so week 2 of a season isn't "few".
+ */
+export function weeklyLines(rows: NflPropRow[]): "most" | "few" | "none" {
+  const played = rows.flatMap((row) => row.games).filter((game) => game.result !== null)
+  const withLine = played.filter((game) => game.close !== null).length
+  if (played.length > 0 && withLine === 0) return "none"
+  return withLine * 2 >= played.length ? "most" : "few"
 }
 
 export function sortRows(rows: NflPropRow[], sort: NflPropSort, mode: NflPropMode): NflPropRow[] {
@@ -177,7 +182,7 @@ export function barCaps(rows: NflPropRow[], mode: NflPropMode): Partial<Record<N
       .filter((m): m is number => m !== null && m !== 0)
       .map(Math.abs)
       .sort((a, b) => a - b)
-    if (sizes.length) caps[market] = sizes[Math.floor(sizes.length * 0.9)]
+    if (sizes.length) caps[market] = sizes[Math.ceil(sizes.length * 0.9) - 1]
   }
   return caps
 }
@@ -188,8 +193,10 @@ function ordinal(n: number): string {
 }
 
 /** "3rd most" or "2nd fewest". The top five at either end get a tone. */
-export function allowedRank({ rank, teams }: { rank: number; teams: number }): { text: string; tone: "most" | "fewest" | null } {
-  const fromBottom = teams + 1 - rank
+export function allowedRank(
+  { rank, fewestRank, teams }: { rank: number; fewestRank?: number; teams: number },
+): { text: string; tone: "most" | "fewest" | null } {
+  const fromBottom = fewestRank ?? teams + 1 - rank
   const place = (n: number, word: string) => (n === 1 ? word : `${ordinal(n)} ${word}`)
   return {
     text: rank <= fromBottom ? place(rank, "most") : place(fromBottom, "fewest"),

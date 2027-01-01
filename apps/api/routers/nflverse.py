@@ -124,9 +124,11 @@ class Season:
     allowed: dict[tuple[str, str, str, str], float] = field(default_factory=dict)
 
     def allowed_rank(self, market: str, position: str, defense: str, before: str) -> dict | None:
-        """What a defense allowed to a position per game before a date; rank 1 allowed the most.
+        """What a defense allowed to a position per game before a date.
 
-        A game where it allowed nothing still counts as a game.
+        Rank 1 allowed the most and fewestRank 1 the fewest. Ties share a rank, so
+        neither can be worked out from the other. A game where it allowed nothing
+        still counts as a game.
         """
         averages = {}
         for team, games in self.team_games.items():
@@ -141,6 +143,7 @@ class Season:
         return {
             "perGame": round(average, 1),
             "rank": 1 + sum(other > average for other in averages.values()),
+            "fewestRank": 1 + sum(other < average for other in averages.values()),
             "teams": len(averages),
         }
 
