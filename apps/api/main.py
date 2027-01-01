@@ -12,6 +12,7 @@ from routers import (
     ncaab,
     nfl,
     nfl_player_props,
+    nfl_props_page,
     nhl,
     tennis,
     ufc,
@@ -50,6 +51,7 @@ app.include_router(nhl.router)
 app.include_router(wnba.router)
 app.include_router(nfl.router)
 app.include_router(nfl_player_props.router)
+app.include_router(nfl_props_page.router)
 app.include_router(ncaaf.router)
 app.include_router(ncaab.router)
 app.include_router(ufc.router)
