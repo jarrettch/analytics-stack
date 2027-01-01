@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -17,156 +17,53 @@ import {
   type TreemapColorMode,
   type TreemapGroup,
 } from "@repo/ui";
-
-type Venue = "kalshi" | "polymarket";
-type Metric = "volume24h" | "volume" | "openInterest";
-type StatusFilter = "active" | "live" | "upcoming" | "all";
-type GameStatus = "live" | "upcoming" | "ended";
-
-interface MarketOutcome {
-  name: string;
-  ticker?: string | null;
-  price: number | null;
-  priceChange24h: number | null;
-  volume?: number | null;
-  volume24h?: number | null;
-  openInterest?: number | null;
-}
-
-interface MarketGame {
-  id: string;
-  eventKey: string;
-  league: string;
-  title: string;
-  shortLabel: string;
-  status: GameStatus;
-  startTime: string | null;
-  score: string | null;
-  period: string | null;
-  volume: number;
-  volume24h: number;
-  openInterest: number;
-  liquidity: number | null;
-  marketsCount: number;
-  favorite: MarketOutcome | null;
-  outcomes: MarketOutcome[];
-  url: string | null;
-}
-
-interface MarketLeague {
-  id: string;
-  label: string;
-  games: MarketGame[];
-}
-
-interface TreemapPayload {
-  venue: Venue;
-  availableVenues?: Venue[];
-  unit: "contracts" | "usd";
-  updatedAt: string;
-  leagues: MarketLeague[];
-  errors: string[];
-}
-
-interface DrilldownMarket {
-  id: string;
-  label: string;
-  sublabel: string | null;
-  marketType: string;
-  price: number | null;
-  priceChange24h: number | null;
-  volume: number;
-  volume24h: number;
-  openInterest: number | null;
-}
-
-interface DrilldownCategory {
-  id: string;
-  label: string;
-  markets: DrilldownMarket[];
-}
-
-interface GameDetailPayload {
-  venue: Venue;
-  unit: "contracts" | "usd";
-  league: string;
-  gameId: string;
-  title: string;
-  status: GameStatus;
-  startTime: string | null;
-  score: string | null;
-  period: string | null;
-  updatedAt: string;
-  totalVolume: number;
-  totalVolume24h: number;
-  totalOpenInterest: number;
-  url: string | null;
-  categories: DrilldownCategory[];
-}
+import {
+  DrilldownTable,
+  DrilldownTooltip,
+  OverviewTable,
+  OverviewTooltip,
+  SegmentedToggle,
+  SummaryStrip,
+  type SummaryStats,
+} from "./components";
+import {
+  formatAmount,
+  formatCents,
+  formatDeltaPp,
+  formatUpdatedET,
+  gameMetricValue,
+  marketMetricValue,
+  matchesStatus,
+  metricLabel,
+  type AmountUnit,
+  type DrilldownMarket,
+  type GameDetailPayload,
+  type MarketGame,
+  type Metric,
+  type StatusFilter,
+  type TreemapPayload,
+  type Venue,
+} from "./types";
 
 const POLL_MS = 60_000;
 
-function formatAmount(value: number, unit: "contracts" | "usd"): string {
-  const prefix = unit === "usd" ? "$" : "";
-  if (value >= 1_000_000) return `${prefix}${(value / 1_000_000).toFixed(2)}M`;
-  if (value >= 1_000) return `${prefix}${(value / 1_000).toFixed(1)}K`;
-  return `${prefix}${Math.round(value).toLocaleString("en-US")}`;
-}
+const STATUS_OPTIONS = [
+  { value: "active", label: "Active" },
+  { value: "live", label: "Live" },
+  { value: "upcoming", label: "Upcoming" },
+  { value: "all", label: "All" },
+] as const;
 
-function formatCents(price: number | null | undefined): string {
-  if (price == null || !Number.isFinite(price)) return "--";
-  return `${Math.round(price * 100)}¢`;
-}
+const COLOR_OPTIONS = [
+  { value: "diverging", label: "24h Move" },
+  { value: "categorical", label: "Group" },
+  { value: "sequential", label: "Heat" },
+] as const;
 
-function formatDeltaPp(delta: number | null | undefined): string {
-  if (delta == null || !Number.isFinite(delta)) return "--";
-  const pts = delta * 100;
-  const sign = pts > 0 ? "+" : "";
-  return `${sign}${pts.toFixed(1)}pp`;
-}
-
-function formatUpdatedET(iso: string | null): string {
-  if (!iso) return "--";
-  return new Date(iso).toLocaleTimeString("en-US", {
-    timeZone: "America/New_York",
-    hour: "numeric",
-    minute: "2-digit",
-  });
-}
-
-function formatStartET(iso: string | null): string {
-  if (!iso) return "";
-  return new Date(iso).toLocaleString("en-US", {
-    timeZone: "America/New_York",
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
-}
-
-function metricLabel(metric: Metric): string {
-  if (metric === "volume24h") return "24h Vol";
-  if (metric === "openInterest") return "Open Int";
-  return "Total Vol";
-}
-
-function gameMetricValue(game: MarketGame, metric: Metric): number {
-  if (metric === "volume24h") return game.volume24h;
-  if (metric === "openInterest") return game.openInterest;
-  return game.volume;
-}
-
-function marketMetricValue(mkt: DrilldownMarket, metric: Metric): number {
-  if (metric === "volume24h") return mkt.volume24h;
-  if (metric === "openInterest") return mkt.openInterest ?? mkt.volume24h;
-  return mkt.volume;
-}
-
-function matchesStatus(status: GameStatus, filter: StatusFilter): boolean {
-  if (filter === "all") return true;
-  if (filter === "active") return status !== "ended";
-  return status === filter;
+interface SelectedGame {
+  league: string;
+  leagueLabel: string;
+  game: MarketGame;
 }
 
 export default function MarketsPage() {
@@ -182,84 +79,178 @@ export default function MarketsPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [selectedGame, setSelectedGame] = useState<{
-    league: string;
-    leagueLabel: string;
-    game: MarketGame;
-  } | null>(null);
+  const [selectedGame, setSelectedGame] = useState<SelectedGame | null>(null);
   const [drilldown, setDrilldown] = useState<GameDetailPayload | null>(null);
   const [drilldownLoading, setDrilldownLoading] = useState(false);
   const [drilldownError, setDrilldownError] = useState<string | null>(null);
+
+  const overviewAbortRef = useRef<AbortController | null>(null);
+  const overviewSeqRef = useRef(0);
+  const drilldownAbortRef = useRef<AbortController | null>(null);
+  const drilldownSeqRef = useRef(0);
 
   const apiBase = process.env.NEXT_PUBLIC_API_URL ?? "";
 
   const loadTreemap = useCallback(
     async (targetVenue: Venue, options?: { manual?: boolean; showLoader?: boolean }) => {
+      overviewAbortRef.current?.abort();
+      const controller = new AbortController();
+      overviewAbortRef.current = controller;
+      const seq = ++overviewSeqRef.current;
+
       if (options?.manual) setRefreshing(true);
       else if (options?.showLoader) setLoading(true);
-      setError(null);
+      if (options?.manual || options?.showLoader) setError(null);
 
       try {
-        const res = await fetch(`${apiBase}/api/markets/treemap?venue=${targetVenue}`);
+        const res = await fetch(`${apiBase}/api/markets/treemap?venue=${targetVenue}`, {
+          signal: controller.signal,
+        });
         if (!res.ok) throw new Error(`${targetVenue} feed returned ${res.status}`);
         const data = (await res.json()) as TreemapPayload;
+        if (seq !== overviewSeqRef.current) return;
         setPayload(data);
+        setError(null);
       } catch (err) {
+        if (controller.signal.aborted || seq !== overviewSeqRef.current) return;
         setError(err instanceof Error ? err.message : "Could not load prediction market feed");
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (seq === overviewSeqRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [apiBase],
   );
 
-  useEffect(() => {
-    setSelectedGame(null);
-    setDrilldown(null);
-    setDrilldownError(null);
-    setSelectedLeague("all");
-    loadTreemap(venue, { showLoader: true });
-  }, [venue, loadTreemap]);
+  const fetchDrilldown = useCallback(
+    async (
+      targetVenue: Venue,
+      leagueId: string,
+      gameId: string,
+      options?: { background?: boolean },
+    ) => {
+      drilldownAbortRef.current?.abort();
+      const controller = new AbortController();
+      drilldownAbortRef.current = controller;
+      const seq = ++drilldownSeqRef.current;
 
-  useEffect(() => {
-    const timer = setInterval(() => {
-      if (!document.hidden && !selectedGame) {
-        loadTreemap(venue);
+      if (options?.background) {
+        setRefreshing(true);
+      } else {
+        setDrilldown(null);
+        setDrilldownError(null);
+        setDrilldownLoading(true);
       }
-    }, POLL_MS);
-    return () => clearInterval(timer);
-  }, [venue, selectedGame, loadTreemap]);
 
-  const openDrilldown = useCallback(
-    async (leagueId: string, leagueLabel: string, game: MarketGame) => {
-      setSelectedGame({ league: leagueId, leagueLabel, game });
-      setDrilldown(null);
-      setDrilldownError(null);
-      setDrilldownLoading(true);
       try {
         const res = await fetch(
-          `${apiBase}/api/markets/game/${venue}/${encodeURIComponent(leagueId)}/${encodeURIComponent(game.id)}`,
+          `${apiBase}/api/markets/game/${targetVenue}/${encodeURIComponent(leagueId)}/${encodeURIComponent(gameId)}`,
+          { signal: controller.signal },
         );
         if (!res.ok) throw new Error(`Game drill-down returned ${res.status}`);
         const detail = (await res.json()) as GameDetailPayload;
+        if (seq !== drilldownSeqRef.current) return;
         setDrilldown(detail);
+        setDrilldownError(null);
       } catch (err) {
+        if (controller.signal.aborted || seq !== drilldownSeqRef.current) return;
         setDrilldownError(err instanceof Error ? err.message : "Could not load game markets");
       } finally {
-        setDrilldownLoading(false);
+        if (seq === drilldownSeqRef.current) {
+          setDrilldownLoading(false);
+          setRefreshing(false);
+        }
       }
     },
-    [apiBase, venue],
+    [apiBase],
   );
+
+  const closeDrilldown = useCallback((leagueOverride?: string) => {
+    drilldownAbortRef.current?.abort();
+    drilldownSeqRef.current += 1;
+    setSelectedGame(null);
+    setDrilldown(null);
+    setDrilldownError(null);
+    setDrilldownLoading(false);
+    setSearch("");
+    if (leagueOverride !== undefined) {
+      setSelectedLeague(leagueOverride);
+    }
+  }, []);
+
+  const openDrilldown = useCallback(
+    (leagueId: string, leagueLabel: string, game: MarketGame) => {
+      setSearch("");
+      setSelectedGame({ league: leagueId, leagueLabel, game });
+      void fetchDrilldown(venue, leagueId, game.id);
+    },
+    [venue, fetchDrilldown],
+  );
+
+  useEffect(() => {
+    closeDrilldown("all");
+    setPayload(null);
+    void loadTreemap(venue, { showLoader: true });
+    return () => {
+      overviewAbortRef.current?.abort();
+      drilldownAbortRef.current?.abort();
+    };
+  }, [venue, loadTreemap, closeDrilldown]);
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (document.hidden) return;
+      if (selectedGame) {
+        void fetchDrilldown(venue, selectedGame.league, selectedGame.game.id, { background: true });
+      } else {
+        void loadTreemap(venue);
+      }
+    }, POLL_MS);
+    return () => clearInterval(timer);
+  }, [venue, selectedGame, loadTreemap, fetchDrilldown]);
 
   const availableVenues: Venue[] = payload?.availableVenues?.length
     ? payload.availableVenues
     : ["polymarket"];
-  const unit: "contracts" | "usd" = payload?.unit ?? (venue === "kalshi" ? "contracts" : "usd");
+  const unit: AmountUnit =
+    (selectedGame ? drilldown?.unit : payload?.unit) ??
+    (venue === "kalshi" ? "contracts" : "usd");
+
+  const drilldownHasOpenInterest = useMemo(
+    () =>
+      Boolean(
+        drilldown?.categories.some((cat) =>
+          cat.markets.some((m) => m.openInterest != null && m.openInterest > 0),
+        ),
+      ),
+    [drilldown],
+  );
+
+  // Never show 24h volume under an "Open Int" label when a venue omits per-market OI.
+  const openInterestDisabled = Boolean(selectedGame && drilldown && !drilldownHasOpenInterest);
+  const activeMetric: Metric =
+    openInterestDisabled && metric === "openInterest" ? "volume24h" : metric;
+
+  const metricOptions = useMemo(
+    () => [
+      { value: "volume24h" as const, label: "24h Vol" },
+      { value: "volume" as const, label: "Total Vol" },
+      {
+        value: "openInterest" as const,
+        label: "Open Int",
+        disabled: openInterestDisabled,
+        title: openInterestDisabled
+          ? "Per-market open interest is not available on Polymarket"
+          : undefined,
+      },
+    ],
+    [openInterestDisabled],
+  );
+
   const query = search.trim().toLowerCase();
 
-  // Filtered slate games for overview mode.
   const filteredLeagues = useMemo(() => {
     if (!payload) return [];
     return payload.leagues
@@ -268,7 +259,7 @@ export default function MarketsPage() {
         ...lg,
         games: lg.games.filter((g) => {
           if (!matchesStatus(g.status, statusFilter)) return false;
-          if (gameMetricValue(g, metric) <= 0) return false;
+          if (gameMetricValue(g, activeMetric) <= 0) return false;
           if (!query) return true;
           return (
             g.title.toLowerCase().includes(query) ||
@@ -278,7 +269,7 @@ export default function MarketsPage() {
         }),
       }))
       .filter((lg) => lg.games.length > 0);
-  }, [payload, selectedLeague, statusFilter, metric, query]);
+  }, [payload, selectedLeague, statusFilter, activeMetric, query]);
 
   const overviewGroups: TreemapGroup<MarketGame>[] = useMemo(
     () =>
@@ -294,7 +285,7 @@ export default function MarketsPage() {
             id: `${lg.id}:${g.id}`,
             label: g.shortLabel,
             sublabel: liveSuffix ?? favText,
-            value: gameMetricValue(g, metric),
+            value: gameMetricValue(g, activeMetric),
             delta: g.favorite?.priceChange24h ?? null,
             categoryKey: lg.id,
             badge: g.status === "live" ? "LIVE" : g.status === "ended" ? "END" : null,
@@ -303,7 +294,7 @@ export default function MarketsPage() {
           };
         }),
       })),
-    [filteredLeagues, metric],
+    [filteredLeagues, activeMetric],
   );
 
   const drilldownGroups: TreemapGroup<DrilldownMarket>[] = useMemo(() => {
@@ -314,32 +305,31 @@ export default function MarketsPage() {
         label: cat.label,
         items: cat.markets
           .filter((m) => {
-            if (marketMetricValue(m, metric) <= 0) return false;
+            if (marketMetricValue(m, activeMetric) <= 0) return false;
             if (!query) return true;
             return (
-              m.label.toLowerCase().includes(query) ||
-              cat.label.toLowerCase().includes(query)
+              m.label.toLowerCase().includes(query) || cat.label.toLowerCase().includes(query)
             );
           })
           .map((m) => ({
             id: `${cat.id}:${m.id}`,
             label: m.label,
             sublabel: m.sublabel,
-            value: marketMetricValue(m, metric),
+            value: marketMetricValue(m, activeMetric),
             delta: m.priceChange24h,
             categoryKey: cat.id,
             data: m,
           })),
       }))
       .filter((cat) => cat.items.length > 0);
-  }, [drilldown, metric, query]);
+  }, [drilldown, activeMetric, query]);
 
   const flatOverviewGames = useMemo(
     () =>
       filteredLeagues
         .flatMap((lg) => lg.games.map((game) => ({ league: lg, game })))
-        .sort((a, b) => gameMetricValue(b.game, metric) - gameMetricValue(a.game, metric)),
-    [filteredLeagues, metric],
+        .sort((a, b) => gameMetricValue(b.game, activeMetric) - gameMetricValue(a.game, activeMetric)),
+    [filteredLeagues, activeMetric],
   );
 
   const flatDrilldownMarkets = useMemo(() => {
@@ -347,20 +337,22 @@ export default function MarketsPage() {
     return drilldown.categories
       .flatMap((cat) => cat.markets.map((market) => ({ category: cat.label, market })))
       .filter(({ market, category }) => {
-        if (marketMetricValue(market, metric) <= 0) return false;
+        if (marketMetricValue(market, activeMetric) <= 0) return false;
         if (!query) return true;
         return (
-          market.label.toLowerCase().includes(query) ||
-          category.toLowerCase().includes(query)
+          market.label.toLowerCase().includes(query) || category.toLowerCase().includes(query)
         );
       })
-      .sort((a, b) => marketMetricValue(b.market, metric) - marketMetricValue(a.market, metric));
-  }, [drilldown, metric, query]);
+      .sort(
+        (a, b) =>
+          marketMetricValue(b.market, activeMetric) - marketMetricValue(a.market, activeMetric),
+      );
+  }, [drilldown, activeMetric, query]);
 
-  const summaryStats = useMemo(() => {
+  const summaryStats: SummaryStats = useMemo(() => {
     if (selectedGame && drilldown) {
       const total = flatDrilldownMarkets.reduce(
-        (acc, row) => acc + marketMetricValue(row.market, metric),
+        (acc, row) => acc + marketMetricValue(row.market, activeMetric),
         0,
       );
       const top = flatDrilldownMarkets[0];
@@ -375,13 +367,16 @@ export default function MarketsPage() {
         countLabel: "Markets",
         count: flatDrilldownMarkets.length,
         topName: top ? top.market.label : "--",
-        topVal: top ? formatAmount(marketMetricValue(top.market, metric), unit) : "--",
+        topVal: top ? formatAmount(marketMetricValue(top.market, activeMetric), unit) : "--",
         moverName: biggestMove ? biggestMove.market.label : "--",
         moverDelta: biggestMove ? biggestMove.market.priceChange24h : null,
       };
     }
 
-    const total = flatOverviewGames.reduce((acc, row) => acc + gameMetricValue(row.game, metric), 0);
+    const total = flatOverviewGames.reduce(
+      (acc, row) => acc + gameMetricValue(row.game, activeMetric),
+      0,
+    );
     const top = flatOverviewGames[0];
     const biggestMove = [...flatOverviewGames]
       .filter((row) => row.game.favorite?.priceChange24h != null)
@@ -395,124 +390,32 @@ export default function MarketsPage() {
       countLabel: "Games",
       count: flatOverviewGames.length,
       topName: top ? top.game.shortLabel : "--",
-      topVal: top ? formatAmount(gameMetricValue(top.game, metric), unit) : "--",
+      topVal: top ? formatAmount(gameMetricValue(top.game, activeMetric), unit) : "--",
       moverName: biggestMove ? biggestMove.game.shortLabel : "--",
       moverDelta: biggestMove?.game.favorite?.priceChange24h ?? null,
     };
-  }, [selectedGame, drilldown, flatDrilldownMarkets, flatOverviewGames, metric, unit]);
+  }, [selectedGame, drilldown, flatDrilldownMarkets, flatOverviewGames, activeMetric, unit]);
 
   const formatVal = useCallback((v: number) => formatAmount(v, unit), [unit]);
-
   const renderOverviewTooltip = useCallback(
-    (leaf: PlacedLeaf<MarketGame>) => {
-      const g = leaf.item.data;
-      if (!g) return null;
-      return (
-        <div className="space-y-1.5 font-mono text-[11px]">
-          <div className="flex items-center justify-between gap-2 text-[10px] uppercase tracking-wider">
-            <span className="text-primary">{leaf.groupLabel}</span>
-            <span
-              className={
-                g.status === "live"
-                  ? "text-emerald-400"
-                  : g.status === "ended"
-                    ? "text-muted-foreground"
-                    : "text-foreground/70"
-              }
-            >
-              {g.status}
-            </span>
-          </div>
-          <div className="font-sans text-xs font-semibold text-foreground">{g.title}</div>
-          {g.startTime && (
-            <div className="text-[10px] text-muted-foreground">{formatStartET(g.startTime)} ET</div>
-          )}
-          {g.outcomes.length > 0 && (
-            <div className="space-y-0.5 border-t border-border pt-1">
-              {g.outcomes.slice(0, 2).map((o) => (
-                <div key={o.name} className="flex items-center justify-between gap-2 tabular-nums">
-                  <span className="truncate text-foreground/90">{o.name}</span>
-                  <span className="shrink-0">
-                    <span className="text-foreground">{formatCents(o.price)}</span>
-                    {o.priceChange24h != null && (
-                      <span
-                        className={`ml-1.5 text-[10px] ${
-                          o.priceChange24h > 0
-                            ? "text-emerald-400"
-                            : o.priceChange24h < 0
-                              ? "text-rose-400"
-                              : "text-muted-foreground"
-                        }`}
-                      >
-                        {formatDeltaPp(o.priceChange24h)}
-                      </span>
-                    )}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-          <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 border-t border-border pt-1 text-[10px] tabular-nums">
-            <span className="text-muted-foreground">24h Vol</span>
-            <span className="text-right text-foreground">{formatAmount(g.volume24h, unit)}</span>
-            <span className="text-muted-foreground">Total Vol</span>
-            <span className="text-right text-foreground">{formatAmount(g.volume, unit)}</span>
-            <span className="text-muted-foreground">Open Int</span>
-            <span className="text-right text-foreground">{formatAmount(g.openInterest, unit)}</span>
-          </div>
-          <div className="pt-0.5 text-[9px] uppercase tracking-wider text-primary/80">
-            Click to drill into spreads, totals & props
-          </div>
-        </div>
-      );
-    },
+    (leaf: PlacedLeaf<MarketGame>) => <OverviewTooltip leaf={leaf} unit={unit} />,
+    [unit],
+  );
+  const renderDrilldownTooltip = useCallback(
+    (leaf: PlacedLeaf<DrilldownMarket>) => <DrilldownTooltip leaf={leaf} unit={unit} />,
     [unit],
   );
 
-  const renderDrilldownTooltip = useCallback(
-    (leaf: PlacedLeaf<DrilldownMarket>) => {
-      const m = leaf.item.data;
-      if (!m) return null;
-      return (
-        <div className="space-y-1.5 font-mono text-[11px]">
-          <div className="flex items-center justify-between gap-2 text-[10px] uppercase tracking-wider text-primary">
-            <span>{leaf.groupLabel}</span>
-            <span>{(leaf.shareOfTotal * 100).toFixed(1)}%</span>
-          </div>
-          <div className="font-sans text-xs font-semibold text-foreground">{m.label}</div>
-          <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 border-t border-border pt-1 text-[10px] tabular-nums">
-            <span className="text-muted-foreground">Price</span>
-            <span className="text-right text-foreground">{formatCents(m.price)}</span>
-            <span className="text-muted-foreground">24h Move</span>
-            <span
-              className={`text-right ${
-                (m.priceChange24h ?? 0) > 0
-                  ? "text-emerald-400"
-                  : (m.priceChange24h ?? 0) < 0
-                    ? "text-rose-400"
-                    : "text-muted-foreground"
-              }`}
-            >
-              {formatDeltaPp(m.priceChange24h)}
-            </span>
-            <span className="text-muted-foreground">24h Vol</span>
-            <span className="text-right text-foreground">{formatAmount(m.volume24h, unit)}</span>
-            <span className="text-muted-foreground">Total Vol</span>
-            <span className="text-right text-foreground">{formatAmount(m.volume, unit)}</span>
-            {m.openInterest != null && (
-              <>
-                <span className="text-muted-foreground">Open Int</span>
-                <span className="text-right text-foreground">
-                  {formatAmount(m.openInterest, unit)}
-                </span>
-              </>
-            )}
-          </div>
-        </div>
-      );
-    },
-    [unit],
-  );
+  const displayedUpdatedAt = selectedGame
+    ? (drilldown?.updatedAt ?? payload?.updatedAt)
+    : payload?.updatedAt;
+  const activeRefreshBanner = selectedGame
+    ? drilldown && drilldownError
+      ? `Refresh failed (${drilldownError}). Showing last snapshot.`
+      : null
+    : payload && error
+      ? `Refresh failed (${error}). Showing last snapshot.`
+      : null;
 
   return (
     <main className="min-h-screen bg-background px-4 py-6">
@@ -539,18 +442,16 @@ export default function MarketsPage() {
             </div>
 
             <div className="flex items-center gap-3 font-mono text-[10px] text-muted-foreground">
-              <span>Updated {formatUpdatedET(payload?.updatedAt ?? null)} ET</span>
+              <span>Updated {formatUpdatedET(displayedUpdatedAt)} ET</span>
               <button
                 type="button"
                 onClick={() => {
                   if (selectedGame) {
-                    openDrilldown(
-                      selectedGame.league,
-                      selectedGame.leagueLabel,
-                      selectedGame.game,
-                    );
+                    void fetchDrilldown(venue, selectedGame.league, selectedGame.game.id, {
+                      background: Boolean(drilldown),
+                    });
                   } else {
-                    loadTreemap(venue, { manual: true });
+                    void loadTreemap(venue, { manual: true });
                   }
                 }}
                 disabled={refreshing || drilldownLoading}
@@ -569,101 +470,53 @@ export default function MarketsPage() {
         {/* Controls */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
-            {/* Venue toggle (shown only when more than one venue is enabled) */}
             {availableVenues.length > 1 ? (
-              <div className="inline-flex rounded-md border border-border bg-secondary p-0.5 font-mono text-[11px] uppercase tracking-wider">
-                {availableVenues.map((v) => (
-                  <button
-                    key={v}
-                    type="button"
-                    onClick={() => setVenue(v)}
-                    className={`rounded-sm px-3 py-1 transition-colors ${
-                      venue === v
-                        ? "bg-primary font-semibold text-primary-foreground"
-                        : "text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    {v}
-                  </button>
-                ))}
-              </div>
+              <SegmentedToggle
+                label="Venue"
+                value={venue}
+                options={availableVenues.map((v) => ({ value: v, label: v }))}
+                onChange={setVenue}
+                emphasizeActive
+              />
             ) : (
               <span className="inline-flex items-center rounded-md border border-border bg-secondary px-3 py-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-primary">
                 {venue}
               </span>
             )}
 
-            {/* Metric toggle */}
-            <div className="inline-flex rounded-md border border-border bg-secondary p-0.5 font-mono text-[10px] uppercase tracking-wider">
-              {(["volume24h", "volume", "openInterest"] as const).map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  onClick={() => setMetric(m)}
-                  className={`rounded-sm px-2.5 py-1 transition-colors ${
-                    metric === m
-                      ? "bg-accent text-foreground"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  {metricLabel(m)}
-                </button>
-              ))}
-            </div>
+            <SegmentedToggle
+              label="Metric"
+              value={activeMetric}
+              options={metricOptions}
+              onChange={setMetric}
+            />
 
-            {/* Status toggle (overview only) */}
             {!selectedGame && (
-              <div className="inline-flex rounded-md border border-border bg-secondary p-0.5 font-mono text-[10px] uppercase tracking-wider">
-                {(["active", "live", "upcoming", "all"] as const).map((s) => (
-                  <button
-                    key={s}
-                    type="button"
-                    onClick={() => setStatusFilter(s)}
-                    className={`rounded-sm px-2 py-1 transition-colors ${
-                      statusFilter === s
-                        ? "bg-accent text-foreground"
-                        : "text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    {s}
-                  </button>
-                ))}
-              </div>
+              <SegmentedToggle
+                label="Status"
+                value={statusFilter}
+                options={STATUS_OPTIONS}
+                onChange={setStatusFilter}
+              />
             )}
 
-            {/* Color mode */}
-            <div className="inline-flex rounded-md border border-border bg-secondary p-0.5 font-mono text-[10px] uppercase tracking-wider">
-              {(
-                [
-                  ["diverging", "24h Move"],
-                  ["categorical", "Group"],
-                  ["sequential", "Heat"],
-                ] as const
-              ).map(([mode, label]) => (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => setColorMode(mode)}
-                  className={`rounded-sm px-2 py-1 transition-colors ${
-                    colorMode === mode
-                      ? "bg-accent text-foreground"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+            <SegmentedToggle
+              label="Color mode"
+              value={colorMode}
+              options={COLOR_OPTIONS}
+              onChange={setColorMode}
+            />
           </div>
 
-          {/* Search */}
           <div className="relative w-full sm:w-56">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder={selectedGame ? "Filter markets or players..." : "Filter team or league..."}
+              placeholder={
+                selectedGame ? "Filter markets or players..." : "Filter team or league..."
+              }
               className="w-full rounded-md border border-border bg-card py-1.5 pl-8 pr-7 font-mono text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
             />
             {search && (
@@ -679,17 +532,13 @@ export default function MarketsPage() {
           </div>
         </div>
 
-        {/* League filter bar OR Drill-down breadcrumb */}
+        {/* League filter bar OR drill-down breadcrumb */}
         {selectedGame ? (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-card px-3 py-2 font-mono text-xs">
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => {
-                  setSelectedGame(null);
-                  setDrilldown(null);
-                  setSearch("");
-                }}
+                onClick={() => closeDrilldown("all")}
                 className="uppercase tracking-wider text-primary hover:underline"
               >
                 All Leagues
@@ -697,12 +546,7 @@ export default function MarketsPage() {
               <ChevronRight className="size-3.5 text-muted-foreground" />
               <button
                 type="button"
-                onClick={() => {
-                  setSelectedLeague(selectedGame.league);
-                  setSelectedGame(null);
-                  setDrilldown(null);
-                  setSearch("");
-                }}
+                onClick={() => closeDrilldown(selectedGame.league)}
                 className="uppercase tracking-wider text-muted-foreground hover:text-foreground"
               >
                 {selectedGame.leagueLabel}
@@ -732,11 +576,7 @@ export default function MarketsPage() {
               )}
               <button
                 type="button"
-                onClick={() => {
-                  setSelectedGame(null);
-                  setDrilldown(null);
-                  setSearch("");
-                }}
+                onClick={() => closeDrilldown()}
                 className="rounded-sm border border-border bg-secondary px-2 py-0.5 text-[10px] uppercase tracking-wider text-foreground hover:bg-accent"
               >
                 Back to Slate
@@ -749,6 +589,7 @@ export default function MarketsPage() {
             <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider">
               <button
                 type="button"
+                aria-pressed={selectedLeague === "all"}
                 onClick={() => setSelectedLeague("all")}
                 className={`rounded-sm border px-2 py-1 transition-colors ${
                   selectedLeague === "all"
@@ -756,7 +597,12 @@ export default function MarketsPage() {
                     : "border-border bg-card text-muted-foreground hover:text-foreground"
                 }`}
               >
-                All ({payload.leagues.reduce((acc, lg) => acc + lg.games.filter((g) => matchesStatus(g.status, statusFilter)).length, 0)})
+                All (
+                {payload.leagues.reduce(
+                  (acc, lg) => acc + lg.games.filter((g) => matchesStatus(g.status, statusFilter)).length,
+                  0,
+                )}
+                )
               </button>
               {payload.leagues.map((lg) => {
                 const count = lg.games.filter((g) => matchesStatus(g.status, statusFilter)).length;
@@ -765,6 +611,7 @@ export default function MarketsPage() {
                   <button
                     key={lg.id}
                     type="button"
+                    aria-pressed={selectedLeague === lg.id}
                     onClick={() => setSelectedLeague(lg.id === selectedLeague ? "all" : lg.id)}
                     className={`rounded-sm border px-2 py-1 transition-colors ${
                       selectedLeague === lg.id
@@ -780,70 +627,27 @@ export default function MarketsPage() {
           )
         )}
 
-        {/* Summary strip */}
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          <div className="rounded-md border border-border bg-card px-3 py-2">
-            <div className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-              Displayed {metricLabel(metric)}
-            </div>
-            <div className="mt-0.5 font-mono text-base font-bold tabular-nums text-foreground">
-              {formatAmount(summaryStats.total, unit)}
-            </div>
-          </div>
-          <div className="rounded-md border border-border bg-card px-3 py-2">
-            <div className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-              {summaryStats.countLabel}
-            </div>
-            <div className="mt-0.5 font-mono text-base font-bold tabular-nums text-foreground">
-              {summaryStats.count}
-            </div>
-          </div>
-          <div className="rounded-md border border-border bg-card px-3 py-2">
-            <div className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-              Largest Tile
-            </div>
-            <div className="mt-0.5 truncate font-sans text-xs font-semibold text-foreground">
-              {summaryStats.topName}
-            </div>
-            <div className="font-mono text-[11px] tabular-nums text-primary">
-              {summaryStats.topVal}
-            </div>
-          </div>
-          <div className="rounded-md border border-border bg-card px-3 py-2">
-            <div className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-              Biggest 24h Move
-            </div>
-            <div className="mt-0.5 truncate font-sans text-xs font-semibold text-foreground">
-              {summaryStats.moverName}
-            </div>
-            <div
-              className={`font-mono text-[11px] tabular-nums ${
-                (summaryStats.moverDelta ?? 0) > 0
-                  ? "text-emerald-400"
-                  : (summaryStats.moverDelta ?? 0) < 0
-                    ? "text-rose-400"
-                    : "text-muted-foreground"
-              }`}
-            >
-              {formatDeltaPp(summaryStats.moverDelta)}
-            </div>
-          </div>
-        </div>
+        <SummaryStrip stats={summaryStats} metric={activeMetric} unit={unit} />
 
-        {/* Partial feed warnings */}
+        {/* Non-fatal warnings (partial league outage or failed background refresh) */}
+        {activeRefreshBanner && (
+          <div className="rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-1.5 font-mono text-[10px] text-amber-300">
+            {activeRefreshBanner}
+          </div>
+        )}
         {payload && payload.errors.length > 0 && !selectedGame && (
           <div className="rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-1.5 font-mono text-[10px] text-amber-300">
             Partial feed: {payload.errors.join(" · ")}
           </div>
         )}
 
-        {/* Main treemap area */}
-        {error ? (
+        {/* Main treemap */}
+        {error && !payload ? (
           <div className="flex h-96 flex-col items-center justify-center gap-2 rounded-md border border-border bg-card font-mono text-xs text-rose-400">
             <span>{error}</span>
             <button
               type="button"
-              onClick={() => loadTreemap(venue, { manual: true })}
+              onClick={() => void loadTreemap(venue, { manual: true })}
               className="rounded-sm border border-border bg-secondary px-3 py-1 uppercase tracking-wider text-foreground hover:bg-accent"
             >
               Retry
@@ -855,14 +659,23 @@ export default function MarketsPage() {
             LOADING {venue.toUpperCase()} MARKETS...
           </div>
         ) : selectedGame ? (
-          drilldownLoading ? (
+          drilldownLoading && !drilldown ? (
             <div className="flex h-[560px] flex-col items-center justify-center gap-2 rounded-md border border-border bg-card font-mono text-xs text-muted-foreground">
               <div className="size-4 animate-spin rounded-full border-2 border-primary border-t-transparent" />
               LOADING {selectedGame.game.shortLabel} MARKETS...
             </div>
-          ) : drilldownError ? (
-            <div className="flex h-96 items-center justify-center rounded-md border border-border bg-card font-mono text-xs text-rose-400">
-              {drilldownError}
+          ) : drilldownError && !drilldown ? (
+            <div className="flex h-96 flex-col items-center justify-center gap-2 rounded-md border border-border bg-card font-mono text-xs text-rose-400">
+              <span>{drilldownError}</span>
+              <button
+                type="button"
+                onClick={() =>
+                  void fetchDrilldown(venue, selectedGame.league, selectedGame.game.id)
+                }
+                className="rounded-sm border border-border bg-secondary px-3 py-1 uppercase tracking-wider text-foreground hover:bg-accent"
+              >
+                Retry
+              </button>
             </div>
           ) : (
             <Treemap
@@ -895,11 +708,10 @@ export default function MarketsPage() {
           />
         )}
 
-        {/* Color legend */}
         {colorMode === "diverging" && (
           <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] text-muted-foreground">
             <div className="flex items-center gap-2">
-              <span>Tile size = {metricLabel(metric)}</span>
+              <span>Tile size = {metricLabel(activeMetric)}</span>
               <span>·</span>
               <span>Tile color = favorite 24h probability shift</span>
             </div>
@@ -915,135 +727,22 @@ export default function MarketsPage() {
           </div>
         )}
 
-        {/* Ranked ledger below treemap */}
-        {!selectedGame && flatOverviewGames.length > 0 && (
-          <div className="overflow-hidden rounded-md border border-border bg-card">
-            <div className="flex items-center justify-between border-b border-border bg-secondary px-3 py-2 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-              <span>Top Games by {metricLabel(metric)}</span>
-              <span>Click any row to inspect markets</span>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[640px] text-left font-mono text-xs">
-                <thead className="border-b border-border text-[10px] uppercase tracking-wider text-muted-foreground">
-                  <tr>
-                    <th className="px-3 py-2">League</th>
-                    <th className="px-3 py-2">Matchup</th>
-                    <th className="px-3 py-2">Status</th>
-                    <th className="px-3 py-2">Favorite</th>
-                    <th className="px-3 py-2 text-right">24h Move</th>
-                    <th className="px-3 py-2 text-right">24h Vol</th>
-                    <th className="px-3 py-2 text-right">Total Vol</th>
-                    <th className="px-3 py-2 text-right">Open Int</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {flatOverviewGames.slice(0, 25).map(({ league, game }) => (
-                    <tr
-                      key={`${league.id}:${game.id}`}
-                      onClick={() => openDrilldown(league.id, league.label, game)}
-                      className="cursor-pointer border-t border-border transition-colors hover:bg-secondary/70"
-                    >
-                      <td className="px-3 py-2 font-bold text-primary">{league.label}</td>
-                      <td className="px-3 py-2 font-sans font-medium text-foreground">
-                        {game.title}
-                      </td>
-                      <td className="px-3 py-2 text-[10px] uppercase">
-                        <span
-                          className={
-                            game.status === "live"
-                              ? "text-emerald-400"
-                              : game.status === "ended"
-                                ? "text-muted-foreground"
-                                : "text-foreground/75"
-                          }
-                        >
-                          {game.status}
-                        </span>
-                      </td>
-                      <td className="px-3 py-2 tabular-nums text-foreground/90">
-                        {game.favorite
-                          ? `${game.favorite.name} (${formatCents(game.favorite.price)})`
-                          : "--"}
-                      </td>
-                      <td
-                        className={`px-3 py-2 text-right tabular-nums ${
-                          (game.favorite?.priceChange24h ?? 0) > 0
-                            ? "text-emerald-400"
-                            : (game.favorite?.priceChange24h ?? 0) < 0
-                              ? "text-rose-400"
-                              : "text-muted-foreground"
-                        }`}
-                      >
-                        {formatDeltaPp(game.favorite?.priceChange24h)}
-                      </td>
-                      <td className="px-3 py-2 text-right tabular-nums text-foreground">
-                        {formatAmount(game.volume24h, unit)}
-                      </td>
-                      <td className="px-3 py-2 text-right tabular-nums text-muted-foreground">
-                        {formatAmount(game.volume, unit)}
-                      </td>
-                      <td className="px-3 py-2 text-right tabular-nums text-muted-foreground">
-                        {formatAmount(game.openInterest, unit)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
+        {!selectedGame && (
+          <OverviewTable
+            rows={flatOverviewGames}
+            metric={activeMetric}
+            unit={unit}
+            onSelectGame={openDrilldown}
+          />
         )}
 
-        {selectedGame && drilldown && flatDrilldownMarkets.length > 0 && (
-          <div className="overflow-hidden rounded-md border border-border bg-card">
-            <div className="flex items-center justify-between border-b border-border bg-secondary px-3 py-2 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-              <span>Top Markets inside {drilldown.title}</span>
-              <span>{flatDrilldownMarkets.length} active lines</span>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[600px] text-left font-mono text-xs">
-                <thead className="border-b border-border text-[10px] uppercase tracking-wider text-muted-foreground">
-                  <tr>
-                    <th className="px-3 py-2">Category</th>
-                    <th className="px-3 py-2">Market</th>
-                    <th className="px-3 py-2 text-right">Price</th>
-                    <th className="px-3 py-2 text-right">24h Move</th>
-                    <th className="px-3 py-2 text-right">24h Vol</th>
-                    <th className="px-3 py-2 text-right">Total Vol</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {flatDrilldownMarkets.slice(0, 30).map(({ category, market }) => (
-                    <tr key={`${category}:${market.id}`} className="border-t border-border">
-                      <td className="px-3 py-2 text-primary">{category}</td>
-                      <td className="px-3 py-2 font-sans font-medium text-foreground">
-                        {market.label}
-                      </td>
-                      <td className="px-3 py-2 text-right tabular-nums text-foreground">
-                        {formatCents(market.price)}
-                      </td>
-                      <td
-                        className={`px-3 py-2 text-right tabular-nums ${
-                          (market.priceChange24h ?? 0) > 0
-                            ? "text-emerald-400"
-                            : (market.priceChange24h ?? 0) < 0
-                              ? "text-rose-400"
-                              : "text-muted-foreground"
-                        }`}
-                      >
-                        {formatDeltaPp(market.priceChange24h)}
-                      </td>
-                      <td className="px-3 py-2 text-right tabular-nums text-foreground">
-                        {formatAmount(market.volume24h, unit)}
-                      </td>
-                      <td className="px-3 py-2 text-right tabular-nums text-muted-foreground">
-                        {formatAmount(market.volume, unit)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
+        {selectedGame && drilldown && (
+          <DrilldownTable
+            title={drilldown.title}
+            rows={flatDrilldownMarkets}
+            unit={unit}
+            showOpenInterest={drilldownHasOpenInterest}
+          />
         )}
       </div>
     </main>

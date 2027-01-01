@@ -27,7 +27,8 @@ export interface TreemapProps<T = unknown> {
   className?: string
 }
 
-const CATEGORICAL_HUES = [38, 160, 200, 265, 345, 185, 25, 220]
+// 12 well-spaced hues so every league/category gets a distinct dark-mode tint.
+const CATEGORICAL_HUES = [38, 198, 152, 272, 346, 178, 22, 224, 92, 312, 54, 130]
 
 function hashString(input: string): number {
   let hash = 0
@@ -42,13 +43,15 @@ export function tileStyleForLeaf<T>(
   colorMode: TreemapColorMode,
   maxAbsDelta: number,
   isHovered: boolean,
+  categoryIndex?: number,
 ): CSSProperties {
   const dimmed = Boolean(leaf.item.dimmed)
   const opacity = dimmed ? 0.55 : 1
 
   if (colorMode === "categorical") {
     const key = leaf.item.categoryKey ?? leaf.groupId
-    const hue = CATEGORICAL_HUES[hashString(key) % CATEGORICAL_HUES.length]!
+    const slot = categoryIndex ?? hashString(key)
+    const hue = CATEGORICAL_HUES[slot % CATEGORICAL_HUES.length]!
     return {
       backgroundColor: `hsla(${hue}, 42%, ${isHovered ? 24 : 17}%, ${opacity})`,
       borderColor: isHovered ? `hsla(${hue}, 80%, 58%, 0.9)` : `hsla(${hue}, 45%, 34%, 0.65)`,
@@ -150,6 +153,19 @@ export function Treemap<T = unknown>({
     [groups, effectiveWidth, height, showGroupHeaders],
   )
 
+  const categoryIndexMap = useMemo(() => {
+    const map = new Map<string, number>()
+    for (const group of placedGroups) {
+      for (const leaf of group.leaves) {
+        const key = leaf.item.categoryKey ?? leaf.groupId
+        if (!map.has(key)) {
+          map.set(key, map.size)
+        }
+      }
+    }
+    return map
+  }, [placedGroups])
+
   const hasLeaves = placedGroups.some((g) => g.leaves.length > 0)
 
   const updatePointer = (event: React.MouseEvent, leaf: PlacedLeaf<T>) => {
@@ -206,7 +222,14 @@ export function Treemap<T = unknown>({
               const relLeft = leaf.x - group.x
               const relTop = leaf.y - group.y
               const isHovered = hovered?.leaf.item.id === leaf.item.id
-              const style = tileStyleForLeaf(leaf, colorMode, maxAbsDelta, isHovered)
+              const catKey = leaf.item.categoryKey ?? leaf.groupId
+              const style = tileStyleForLeaf(
+                leaf,
+                colorMode,
+                maxAbsDelta,
+                isHovered,
+                categoryIndexMap.get(catKey),
+              )
               const interactive = Boolean(onSelectLeaf)
 
               const isLarge = leaf.width >= 118 && leaf.height >= 68
@@ -307,8 +330,13 @@ export function Treemap<T = unknown>({
       {hovered && (
         <div
           style={{
-            left: Math.min(Math.max(8, hovered.x + 14), Math.max(8, effectiveWidth - 268)),
-            top: Math.min(Math.max(8, hovered.y + 14), Math.max(8, height - 140)),
+            left:
+              hovered.x > effectiveWidth - 280
+                ? Math.max(8, hovered.x - 270)
+                : Math.max(8, hovered.x + 14),
+            ...(hovered.y > height * 0.58
+              ? { bottom: Math.max(8, height - hovered.y + 14) }
+              : { top: Math.max(8, hovered.y + 14) }),
           }}
           className="pointer-events-none absolute z-30 w-64 rounded-md border border-border bg-popover/95 p-2.5 shadow-xl backdrop-blur-sm"
         >

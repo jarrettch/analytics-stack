@@ -164,6 +164,121 @@ def test_polymarket_game_detail_groups_categories_and_drops_dust():
     assert detail["unit"] == "usd"
 
 
+def _poly_props_event(parent_slug: str = "nfl-bal-cin-2027-01-01") -> dict:
+    return {
+        "id": "1600001",
+        "slug": f"{parent_slug}-player-props",
+        "title": "Ravens vs. Bengals - Player Props",
+        "gameId": None,
+        "volume": 29_705.0,
+        "volume24hr": 28_352.0,
+        "openInterest": 12_000.0,
+        "liquidity": 50_000.0,
+        "live": True,
+        "ended": False,
+        "closed": False,
+        "markets": [
+            {
+                "id": "m-td",
+                "question": "Ja'Marr Chase Anytime Touchdown",
+                "groupItemTitle": "Ja'Marr Chase Anytime TD",
+                "sportsMarketType": "anytime_touchdowns",
+                "volumeNum": 18_500.0,
+                "volume24hr": 18_000.0,
+                "outcomes": json.dumps(["Yes", "No"]),
+                "outcomePrices": json.dumps(["0.58", "0.42"]),
+                "oneDayPriceChange": 0.05,
+            },
+            {
+                "id": "m-long",
+                "question": "Zay Flowers Longest Reception O/U 22.5",
+                "groupItemTitle": "Zay Flowers Long Rec 22.5",
+                "sportsMarketType": "longest_reception",
+                "volumeNum": 4_200.0,
+                "volume24hr": 4_000.0,
+                "outcomes": json.dumps(["Over", "Under"]),
+                "outcomePrices": json.dumps(["0.51", "0.49"]),
+                "oneDayPriceChange": None,
+            },
+        ],
+    }
+
+
+def test_polymarket_league_events_fold_player_props_inning_events_and_drop_non_games():
+    nfl = markets.LEAGUE_BY_ID["nfl"]
+    main_game = {**_poly_event(), "gameId": 19691}
+    props_companion = _poly_props_event("nfl-bal-cin-2027-01-01")
+    orphan_props = _poly_props_event("nfl-pit-ten-2027-01-03")
+    ap_poll = {
+        "id": "999",
+        "slug": "ncaa-football-teams-to-be-top-25-in-the-week-15-ap-poll-2026",
+        "title": "AP Poll Top 25",
+        "gameId": None,
+        "volume": 50_000.0,
+        "volume24hr": 10_000.0,
+        "markets": [{"id": "m-poll", "question": "Texas", "volumeNum": 50_000.0}],
+    }
+
+    games = markets.normalize_polymarket_league_events(
+        [main_game, props_companion, orphan_props, ap_poll],
+        nfl,
+    )
+    assert len(games) == 1
+    assert games[0]["id"] == "nfl-bal-cin-2027-01-01"
+    assert games[0]["volume"] == pytest.approx(2_707_525.0 + 29_705.0)
+    assert games[0]["volume24h"] == pytest.approx(2_615_888.0 + 28_352.0)
+    assert games[0]["marketsCount"] == len(main_game["markets"]) + len(props_companion["markets"])
+
+    # MLB inning-winner sub-events also fold into their parent game instead of showing as games.
+    mlb = markets.LEAGUE_BY_ID["mlb"]
+    mlb_game = {**_poly_event(slug="mlb-lad-nyy-2026-06-10", title="Dodgers vs. Yankees"), "gameId": 8801}
+    mlb_inning = {
+        "id": "8802",
+        "slug": "mlb-lad-nyy-2026-06-10-1st-inning-winner",
+        "title": "Dodgers vs. Yankees - 1st Inning Winner",
+        "gameId": None,
+        "volume": 12_500.0,
+        "volume24hr": 12_500.0,
+        "markets": [{"id": "m-inn1", "question": "1st inning winner", "volumeNum": 12_500.0}],
+    }
+    mlb_games = markets.normalize_polymarket_league_events([mlb_game, mlb_inning], mlb)
+    assert len(mlb_games) == 1
+    assert mlb_games[0]["id"] == "mlb-lad-nyy-2026-06-10"
+    assert mlb_games[0]["volume"] == pytest.approx(2_707_525.0 + 12_500.0)
+
+
+def test_polymarket_drilldown_merges_companion_player_props():
+    fresh_detail_cache = UpstreamCache(ttl=30, retention=1800)
+    main_game = {**_poly_event(), "gameId": 19691}
+    props_companion = _poly_props_event("nfl-bal-cin-2027-01-01")
+
+    async def fake_get(url, params=None, timeout=None):
+        slug = (params or {}).get("slug")
+        resp = MagicMock()
+        resp.raise_for_status = MagicMock()
+        if slug == "nfl-bal-cin-2027-01-01":
+            resp.json = MagicMock(return_value=[main_game])
+        elif slug == "nfl-bal-cin-2027-01-01-player-props":
+            resp.json = MagicMock(return_value=[props_companion])
+        else:
+            resp.json = MagicMock(return_value=[])
+        return resp
+
+    client = MagicMock()
+    client.get = AsyncMock(side_effect=fake_get)
+
+    with patch.object(markets, "game_detail_cache", fresh_detail_cache), patch.object(markets, "get_http_client", return_value=client):
+        detail = asyncio.run(markets.get_market_game_detail("polymarket", "nfl", "nfl-bal-cin-2027-01-01"))
+
+    cat_by_id = {c["id"]: c for c in detail["categories"]}
+    assert "props" in cat_by_id
+    assert [m["label"] for m in cat_by_id["props"]["markets"]] == [
+        "Ja'Marr Chase Anytime TD",
+        "Zay Flowers Long Rec 22.5",
+    ]
+    assert detail["totalVolume"] == pytest.approx(2_707_525.0 + 29_705.0)
+
+
 # --- Kalshi normalization ---------------------------------------------------
 
 
@@ -290,7 +405,44 @@ def test_kalshi_treemap_survives_partial_league_failure(monkeypatch):
     assert result["unit"] == "contracts"
     assert len(result["leagues"]) == 1
     assert result["leagues"][0]["id"] == "nfl"
-    assert any("NBA" in err for err in result["errors"])
+    # Errors are sanitized (no raw exception text exposed publicly).
+    assert result["errors"] == ["NBA unavailable"]
+
+
+def test_total_outage_serves_stale_cache_instead_of_overwriting():
+    fresh_cache = Cache({"poly_sports": 3600, "treemap_kalshi": 60, "treemap_polymarket": 60})
+    stale_good = {
+        "venue": "polymarket",
+        "availableVenues": ["polymarket"],
+        "unit": "usd",
+        "updatedAt": "2027-01-01T00:00:00+00:00",
+        "leagues": [{"id": "nfl", "label": "NFL", "games": [{"id": "nfl-bal-cin-2027-01-01"}]}],
+        "errors": [],
+    }
+    fresh_cache.set("poly_sports", {"nfl": "12185", "nba": "10345"})
+    fresh_cache.set("treemap_polymarket", stale_good, ttl=0)
+
+    client = MagicMock()
+    client.get = AsyncMock(side_effect=RuntimeError("polymarket down"))
+
+    with patch.object(markets, "cache", fresh_cache), patch.object(markets, "get_http_client", return_value=client):
+        result = asyncio.run(markets.get_markets_treemap(venue="polymarket"))
+
+    assert result["leagues"] == stale_good["leagues"]
+    assert fresh_cache.get_stale("treemap_polymarket")["leagues"] == stale_good["leagues"]
+
+
+def test_total_outage_without_stale_cache_returns_502():
+    fresh_cache = Cache({"poly_sports": 3600, "treemap_kalshi": 60, "treemap_polymarket": 60})
+    fresh_cache.set("poly_sports", {"nfl": "12185"})
+
+    client = MagicMock()
+    client.get = AsyncMock(side_effect=RuntimeError("polymarket down"))
+
+    with patch.object(markets, "cache", fresh_cache), patch.object(markets, "get_http_client", return_value=client):
+        with pytest.raises(HTTPException) as exc_info:
+            asyncio.run(markets.get_markets_treemap(venue="polymarket"))
+    assert exc_info.value.status_code == 502
 
 
 def test_game_detail_rejects_bad_league_or_id(monkeypatch):
