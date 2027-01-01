@@ -42,8 +42,8 @@ KALSHI_LIVE_GRACE = timedelta(hours=1, minutes=30)
 LEAGUE_GAME_LIMIT = 40
 # Polymarket includes companion sub-events (props, inning winners) in the same series.
 POLYMARKET_EVENT_FETCH_LIMIT = 80
-# Kalshi's /events endpoint is not sorted by volume; pull a deeper page before sorting.
-KALSHI_EVENT_FETCH_LIMIT = 150
+# Kalshi's /events endpoint is not sorted by volume; pull the max 200-event page before sorting.
+KALSHI_EVENT_FETCH_LIMIT = 200
 # Minimum volume/OI required to appear as a treemap tile.
 MIN_TILE_VALUE = 1.0
 

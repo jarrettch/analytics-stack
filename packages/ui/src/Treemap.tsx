@@ -228,7 +228,7 @@ export function Treemap<T = unknown>({
                 colorMode,
                 maxAbsDelta,
                 isHovered,
-                categoryIndexMap.get(catKey),
+                leaf.item.colorSlot ?? categoryIndexMap.get(catKey),
               )
               const interactive = Boolean(onSelectLeaf)
 

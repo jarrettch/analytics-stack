@@ -47,6 +47,17 @@ import {
 
 const POLL_MS = 60_000;
 
+const LEAGUE_COLOR_SLOT: Record<string, number> = {
+  nfl: 0,
+  nba: 1,
+  nhl: 2,
+  cfb: 3,
+  cbb: 4,
+  mlb: 5,
+  wnba: 6,
+  ufc: 7,
+};
+
 const STATUS_OPTIONS = [
   { value: "active", label: "Active" },
   { value: "live", label: "Live" },
@@ -290,6 +301,7 @@ export default function MarketsPage() {
             value: gameMetricValue(g, activeMetric),
             delta: g.favorite?.priceChange24h ?? null,
             categoryKey: lg.id,
+            colorSlot: LEAGUE_COLOR_SLOT[lg.id],
             badge: g.status === "live" ? "LIVE" : g.status === "ended" ? "END" : null,
             dimmed: g.status === "ended",
             data: g,

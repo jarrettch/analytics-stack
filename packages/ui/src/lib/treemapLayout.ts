@@ -7,6 +7,8 @@ export interface TreemapItem<T = unknown> {
   delta?: number | null
   /** Optional category key used in categorical color mode. */
   categoryKey?: string
+  /** Optional stable palette slot so colors do not shift when filtering or re-ranking. */
+  colorSlot?: number
   /** Optional short status badge such as "LIVE" or "END". */
   badge?: string | null
   dimmed?: boolean
