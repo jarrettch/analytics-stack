@@ -69,6 +69,7 @@ export function ReviewSession({
   hasVideo,
   clips,
   corrections,
+  initialHand,
 }: {
   id: string;
   hands: Hand[];
@@ -76,11 +77,15 @@ export function ReviewSession({
   /** Used when the recording itself is gone. */
   clips: Clip[] | null;
   corrections: Record<string, CorrectionEntry>;
+  /** A hand key (`TABLE@START`) to open first, as the review queue links. */
+  initialHand?: string;
 }) {
   const [filter, setFilter] = useState<Filter>("all");
   const [table, setTable] = useState<string>("");
   // Kept by table and start, so the same hand stays open when a save reloads the hands.
-  const [pickedKey, setPickedKey] = useState<string | null>(hands[0] ? handKey(hands[0]) : null);
+  const [pickedKey, setPickedKey] = useState<string | null>(
+    initialHand && hands.some((h) => handKey(h) === initialHand) ? initialHand : hands[0] ? handKey(hands[0]) : null,
+  );
   const picked = hands.find((h) => handKey(h) === pickedKey) ?? null;
   const setPicked = (h: Hand) => setPickedKey(handKey(h));
   const video = useRef<HTMLVideoElement>(null);

@@ -5,22 +5,14 @@
  * reruns the equity pass. Body: `{ key, entry }`; `entry: null` removes it.
  * 404 unless the review is turned on (see ../../data.ts).
  */
-import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import path from "node:path";
-import { promisify } from "node:util";
+import { readFile } from "node:fs/promises";
 
 import { correctionsFile, isSessionId, reviewDir } from "../../data";
+import { rebuildHands, writeJson } from "../../rebuild";
 import type { CorrectionEntry } from "../../types";
 
-const run = promisify(execFile);
 const KEY = /^[\w.-]+@\d+\.\d{2}$/;
-
-/** `plo-review`'s folder: `PLO_REVIEW_PACKAGE`, or this repo's copy. */
-function packageDir(): string {
-  return process.env.PLO_REVIEW_PACKAGE ?? path.resolve(process.cwd(), "../../packages/plo-review");
-}
 
 export async function POST(request: Request, { params }: { params: Promise<{ session: string }> }) {
   const { session } = await params;
@@ -40,21 +32,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ ses
   const hands = overlay.hands ?? {};
   if (body.entry === null) delete hands[body.key];
   else hands[body.key] = body.entry as CorrectionEntry;
-  await mkdir(path.dirname(file), { recursive: true });
-  const part = `${file}.part`;
-  await writeFile(part, JSON.stringify({ hands }, null, 1) + "\n");
-  await rename(part, file);
+  await writeJson(file, { hands });
 
-  try {
-    const { stdout } = await run("uv", ["run", "plo-review", "hands", id], {
-      cwd: packageDir(),
-      timeout: 300_000,
-      // plo-review finds its cache, hands and corrections beside its assets folder.
-      env: { ...process.env, PLO_REVIEW_ASSETS: path.join(dir, "assets") },
-    });
-    return Response.json({ ok: true, output: stdout.split("\n").filter((l) => l.startsWith("corrections") || l.includes("correction ")) });
-  } catch (e) {
-    const err = e as { stderr?: string; message: string };
-    return Response.json({ ok: false, error: `saved, but rebuilding hands failed: ${(err.stderr || err.message).slice(-600)}` }, { status: 500 });
-  }
+  const result = await rebuildHands(dir, id, (l) => l.startsWith("corrections") || l.includes("correction "));
+  return Response.json(result, { status: result.ok ? 200 : 500 });
 }

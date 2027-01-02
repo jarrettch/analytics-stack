@@ -88,6 +88,23 @@ export type CorrectionEntry = {
 /** The overlay key for a hand, as plo_review.corrections.key makes it. */
 export const handKey = (h: { table_name: string; start_ts: number }) => `${h.table_name}@${h.start_ts.toFixed(2)}`;
 
+/** A read the hands had to drop, from `plo-review queue`; see plo_review/queue.py. */
+export type QueueItem = {
+  key: string;
+  track: number;
+  roi: string;
+  t: number;
+  since: number;
+  table: string;
+  read: string | null;
+  agreement: number;
+  hand: string | null;
+  problems: string[];
+  crop: string | null;
+  /** From the answers file; `value: null` is "can't tell". */
+  answer: { value: string | null } | null;
+};
+
 /** One clip from `plo-review clips`: recording time t is t - first_frame_ts in the clip. */
 export type Clip = { file: string; first_frame_ts: number; end_ts: number; hands: string[]; bytes: number };
 

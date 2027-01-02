@@ -18,7 +18,7 @@ import { readFile, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 
-import type { Clip, CorrectionEntry, Hand, SessionSummary } from "./types";
+import type { Clip, CorrectionEntry, Hand, QueueItem, SessionSummary } from "./types";
 
 const expand = (p: string) => (p.startsWith("~/") ? path.join(homedir(), p.slice(2)) : p);
 
@@ -109,6 +109,32 @@ export async function loadClips(id: string): Promise<Clip[] | null> {
   const index = dir && path.join(dir, "index.json");
   if (!index || !existsSync(index)) return null;
   return (JSON.parse(await readFile(index, "utf8")) as { clips: Clip[] }).clips;
+}
+
+export function queueDir(id: string): string | null {
+  const dir = reviewDir();
+  return dir && isSessionId(id) ? path.join(dir, "queue", id) : null;
+}
+
+export function readsFile(id: string): string | null {
+  const dir = reviewDir();
+  return dir && isSessionId(id) ? path.join(dir, "corrections", `${id}.reads.json`) : null;
+}
+
+export async function loadAnswers(id: string): Promise<Record<string, { value: string | null }>> {
+  const file = readsFile(id);
+  if (!file || !existsSync(file)) return {};
+  return (JSON.parse(await readFile(file, "utf8")) as { reads?: Record<string, { value: string | null }> }).reads ?? {};
+}
+
+/** The session's review queue (`plo-review queue`) with current answers, or null if it has none. */
+export async function loadQueue(id: string): Promise<QueueItem[] | null> {
+  const dir = queueDir(id);
+  const file = dir && path.join(dir, "queue.json");
+  if (!file || !existsSync(file)) return null;
+  const items = (JSON.parse(await readFile(file, "utf8")) as { items: QueueItem[] }).items;
+  const answers = await loadAnswers(id);
+  return items.map((i) => ({ ...i, answer: answers[i.key] ?? null }));
 }
 
 /** The recording a session was read from, by the file name its hands name. */

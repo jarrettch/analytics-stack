@@ -249,10 +249,10 @@ Python (OpenCV for decoding and matching, numpy, ocrmac), `plo-engine` Rust CLI 
 4. ~~Card recognition on normalized tables (13 rank templates + suit color, dimmed handling, deck uniqueness, frame voting): accuracy check, sets the resolution-gate threshold.~~ Done 2026-12-18 (§3). Cards hold to 0.4×, so the gate moves to Milestone 5.
 5. ~~Digit template matching (stacks/bets/pot) + `ocrmac` (names/titles/stakes): accuracy check + frame-reads cache.~~ Done 2026-12-18 (§3): amounts by Vision rather than templates; gate set to 0.7.
 6. Single-table state machine (rake, side pots, uncalled bets, checks via card backs, chapter-marker flags) → hand histories; labeled 50-hand test set.
-7. Review queue for low-confidence reads (cleared answers feed back into the frame-reads cache and re-run the state machine).
+7. Review queue for low-confidence reads (cleared answers feed back into the frame-reads cache and re-run the state machine). Built 2027-01-01 (`plo_review/queue.py`): `plo-review queue RECORDING` lists the reads hand building drops (nothing read, or under two-of-three agreement), names aside, that fall inside a flagged hand on the same table, and crops each from the recording at its `since` and `t` side by side (the table is found again in the frame by its title; ~30 s for a session). Answers go in `corrections/<recording>.reads.json`, keyed `TRACK/REGION@T`, not into the cache file, so a re-read can't lose them or be corrupted by them; `plo-review hands` applies them to the rows before building (a value, as if every vote agreed; `null` = can't tell), and reports answers no row matches. The review UI's `/poker/review/<session>/queue` shows the crops grouped by hand, saves an answer and rebuilds (~1 s), and says when a hand reconciles. Sizes: 31 reads in 12 of 14 flagged hands on 2026-12-12 18-06-26, 41 over all sessions. Checked: answering two (a stack of 0.85 after a bet, a stack of 0 at all-in) made both hands reconcile (81 → 83 of 90), one finding a missed 0.48 bet (hero −0.30 → −0.78); the answers were then removed.
 8. Multi-table (2, then 4).
 9. `plo-engine` additions (partial boards, dead cards, known hands, exact enumeration on all streets, JSON-lines CLI) + equity pass + all-in EV line. Done 2027-01-01 (§6).
-10. Review UI with local `Range`-enabled video playback, `ffmpeg -c copy` clip extraction, and separate corrections/notes file.
+10. Review UI with local `Range`-enabled video playback, `ffmpeg -c copy` clip extraction, and separate corrections/notes file. Done 2027-01-01 (PR #52; see Review UI).
 
 ## Resolved
 

@@ -169,13 +169,19 @@ def _reads(args: argparse.Namespace) -> int:
 
 
 def _hands(args: argparse.Namespace) -> int:
-    from . import corrections, equity, hands, reads
+    from . import corrections, equity, hands, queue, reads
 
     cache = Path(args.cache).expanduser()
     if not cache.exists():
         cache = reads.cache_dir() / f"{Path(args.cache).stem}.jsonl"
     rows = reads.load(cache)
     video = next((r["video"] for r in rows if r.get("event") == "meta"), cache.stem)
+    answers = queue.load(queue.path_for(reads.cache_dir().parent, cache.stem))
+    rows, unmatched = queue.apply(rows, answers)
+    if answers:
+        print(f"answered reads: {len(answers) - len(unmatched)} of {len(answers)} applied")
+    for k in unmatched:
+        print(f"  answered read {k} matches no cached read (kept in the answers file)")
     found = hands.build(rows)
     path = Path(args.out).expanduser() if args.out else reads.cache_dir().parent / "hands" / cache.name
     binary = None if args.no_equity else equity.find_engine()
@@ -213,9 +219,46 @@ def _hands(args: argparse.Namespace) -> int:
     return 0
 
 
+def _find_video(name: str, given: str | None) -> Path:
+    import os
+
+    if given:
+        return Path(given).expanduser()
+    dirs = os.environ.get("PLO_REVIEW_VIDEO_DIRS", "~/Poker/Sessions:~/Movies").split(":")
+    return next((p for d in dirs if d and (p := Path(d).expanduser() / name).exists()), Path(name))
+
+
+def _queue(args: argparse.Namespace) -> int:
+    import json
+
+    from . import queue, reads
+
+    review = reads.cache_dir().parent
+    stem = Path(args.recording).stem
+    cache, hands_file = reads.cache_dir() / f"{stem}.jsonl", review / "hands" / f"{stem}.jsonl"
+    if not cache.exists() or not hands_file.exists():
+        print(f"no cache or hands for {stem}: run plo-review reads and hands first")
+        return 1
+    rows = reads.load(cache)
+    hand_rows = [json.loads(line) for line in hands_file.read_text().splitlines() if line.strip()]
+    answers = queue.load(queue.path_for(review, stem))
+    name = next((r["video"] for r in rows if r.get("event") == "meta"), "")
+    video = _find_video(name, args.video)
+    if not video.exists():
+        print(f"recording not found: {video.name}; listing the queue without crops")
+    out = review / "queue" / stem
+    q = queue.build(video if video.exists() else None, rows, hand_rows, answers, out)
+    open_items = [i for i in q["items"] if i["answer"] is None]
+    hands_in = {i["hand"] for i in open_items if i["hand"]}
+    print(f"{len(q['items'])} reads in the queue, {len(open_items)} unanswered, in {len(hands_in)} flagged hands -> {out}")
+    for i in open_items[: args.show]:
+        read = "nothing read" if i["read"] is None else f"read {i['read']} ({i['agreement']:.0%} agreement)"
+        print(f"  {i['key']}  {read}  in {i['hand']}")
+    return 0
+
+
 def _clips(args: argparse.Namespace) -> int:
     import json
-    import os
 
     from . import clips, reads
 
@@ -226,12 +269,7 @@ def _clips(args: argparse.Namespace) -> int:
         print(f"no hands for {stem}: run plo-review hands first")
         return 1
     rows = [json.loads(line) for line in hands_file.read_text().splitlines() if line.strip()]
-    if args.video:
-        video = Path(args.video).expanduser()
-    else:
-        dirs = os.environ.get("PLO_REVIEW_VIDEO_DIRS", "~/Poker/Sessions:~/Movies").split(":")
-        name = rows[0]["video_file"] if rows else ""
-        video = next((p for d in dirs if d and (p := Path(d).expanduser() / name).exists()), Path(name))
+    video = _find_video(rows[0]["video_file"] if rows else "", args.video)
     if not video.exists():
         print(f"recording not found: {video.name} (pass --video PATH, or set PLO_REVIEW_VIDEO_DIRS)")
         return 1
@@ -311,6 +349,11 @@ def main(argv: list[str] | None = None) -> int:
     hd.add_argument("--out", help="default: <assets>/../hands/<video name>.jsonl")
     hd.add_argument("--no-equity", action="store_true", help="skip the equity pass (plo-engine)")
     hd.set_defaults(func=_hands)
+    qu = sub.add_parser("queue", help="list the dropped reads in flagged hands, with a crop of each, for answering by eye")
+    qu.add_argument("recording", help="the recording's name, as its cache is named")
+    qu.add_argument("--video", help="the recording, when it isn't in PLO_REVIEW_VIDEO_DIRS")
+    qu.add_argument("--show", type=int, default=20, help="how many unanswered reads to print (default 20)")
+    qu.set_defaults(func=_queue)
     cl = sub.add_parser("clips", help="cut the hands worth keeping out of a recording, for review without it")
     cl.add_argument("recording", help="the recording's name, as its hands file is named")
     cl.add_argument("--all", action="store_true", help="every hand, not only flagged, all-in, big-pot and noted ones")
