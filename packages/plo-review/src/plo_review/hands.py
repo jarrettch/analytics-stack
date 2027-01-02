@@ -24,6 +24,7 @@ import copy
 import difflib
 import itertools
 import json
+import os
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -40,8 +41,10 @@ MAX_RAKE = 0.05  # share of the pot, rounded down; measured on 37 hands (one tab
 MIN_AGREEMENT = 0.66  # two of three votes (stored rounded); a lone vote among unsure ones isn't evidence
 CHIP_LABELS = ("CALL", "BET", "RAISE", "ALL-IN")
 STREETS = {0: "preflop", 3: "flop", 4: "turn", 5: "river"}
+CARD_TWICE = "the same card twice"
+NO_SPLIT = "payouts don't match any split of the pots"
 SAME_NAME = 0.8  # difflib ratio from which two name reads are one player
-SAME_SHARE = 0.1  # two slots whose shares of a card are this close read it equally
+SAME_SHARE = 0.1  # slots whose shares of a card are closer than this read it about equally
 
 
 @dataclass(frozen=True)
@@ -370,6 +373,11 @@ def _value_at(changes: list[Change], roi: str, t: float) -> str | None:
     return value
 
 
+def _last(changes: list[Change], roi: str, t: float) -> str | None:
+    """What a region showed just before `t`, "none" included."""
+    return next((c.value for c in reversed(changes) if c.roi == roi and c.t < t), None)
+
+
 def _held(changes: list[Change], roi: str, end: float) -> Counter[str]:
     """How long each value was shown in a region (dimmed marks dropped)."""
     held: Counter[str] = Counter()
@@ -405,15 +413,16 @@ def _shown_held(during: list[Change], seat: int, end: float) -> list[Counter[str
 def _one_deck(slots: dict[tuple, Counter[str]]) -> tuple[dict[tuple, str | None], list[str]]:
     """Each slot's card, with no card in two slots: one deck per hand.
 
-    Each slot takes the card read there longest. Where two slots have the same
-    card, it stays with the slot where it was read for more of the time, and
-    the other takes its next-longest read that's still free, or none (2026-12-12
-    18-06-26 at 315 s: a dimmed 10s read as the 10d another player showed).
-    Where both read it about as long and neither read anything else, nothing
-    says which is wrong: both stay, and the hand is flagged.
+    Each slot takes the card read there longest. Where slots have the same
+    card, it stays with the one where it was read for most of the time; a slot
+    that read it for clearly less (SAME_SHARE) takes its next-longest read
+    that's still free, or none (2026-12-12 18-06-26 at 315 s: a dimmed 10s read
+    as the 10d another player showed). Slots that read it about equally all
+    keep it, and the hand is flagged: a moment's other read (the win
+    animation's tint) doesn't say which one is wrong.
     Returns the cards and what was changed."""
     ranked = {k: [c for c, _ in held.most_common()] for k, held in slots.items()}
-    share = {k: {c: v / sum(held.values()) for c, v in held.items()} for k, held in slots.items() if held}
+    share = {k: {c: v / (sum(held.values()) or 1) for c, v in held.items()} for k, held in slots.items()}
     chosen = {k: (r[0] if r else None) for k, r in ranked.items()}
     changed: list[str] = []
     undecided: set[str] = set()
@@ -428,12 +437,10 @@ def _one_deck(slots: dict[tuple, Counter[str]]) -> tuple[dict[tuple, str | None]
         card, keys = clash
         keys.sort(key=lambda k: -share[k][card])
         keeper = keys[0]
-        if share[keys[1]][card] > share[keeper][card] - SAME_SHARE and all(len(ranked[k]) == 1 for k in keys):
+        less = [k for k in keys if share[k][card] <= share[keeper][card] - SAME_SHARE]
+        if len(keys) - len(less) > 1:
             undecided.add(card)
-            continue
-        for k in keys:
-            if k == keeper:
-                continue
+        for k in less:
             taken = {c for kk, c in chosen.items() if kk != k and c}
             chosen[k] = next((c for c in ranked[k] if c != card and c not in taken), None)
             changed.append(f"{_slot_name(k)}: {card} -> {chosen[k] or 'unread'} ({card} kept by {_slot_name(keeper)})")
@@ -667,6 +674,9 @@ def rebuild(line: Timeline, start: float, end: float, after: dict[int, int] | No
     pots_shown: list[tuple[float, int]] = []
     board_seen = 0
     dealt = 0  # board cards dealt while two or more were in
+    if back:  # the board was already out when the table came back into view
+        out = [i for i in range(5) if _last(during, f"board{i}", opened) not in (None, "none")]
+        dealt = max(out[-1] + 1, 3) if out else 0
     for c in during:
         kind = c.roi.split(".")[-1]
         if c.t < opened and c.roi != "pot":
@@ -685,14 +695,17 @@ def rebuild(line: Timeline, start: float, end: float, after: dict[int, int] | No
             count_now = i + 1 if i >= 3 else 3
             if c.value != "none" and count_now > board_seen:
                 board_seen = count_now
-                if len(play.live) > 1:
-                    dealt = count_now
                 for s in _called_unseen(play, during, c.t):
                     amount = min(play.owes(s), now[s])
                     now[s] -= amount
                     play.chips(s, amount, c.t, empty=now[s] == 0)
                     totals.append(sum(play.total.values()))
-                play.next_street(STREETS[count_now], c.t)
+                # Anyone else still owing folded, perhaps unseen. If that ended
+                # the hand, this card was turned afterwards (a rabbit hunt).
+                play.settle_pending(c.t)
+                if len(play.live) > 1:
+                    dealt = count_now
+                    play.next_street(STREETS[count_now], c.t)
         elif c.roi.startswith("hero"):
             # Dimmed for good while hero still has to act: folded.
             lit = any(x.t > c.t and x.roi.startswith("hero") and x.value != "none" and x.value[-1] != "~" for x in during)
@@ -757,7 +770,7 @@ def rebuild(line: Timeline, start: float, end: float, after: dict[int, int] | No
     chosen, hand.resolved = _one_deck(slots)
     hand.hero_cards = [chosen["hero", i] for i in range(5)]
     board = [chosen["board", i] for i in range(5)]
-    while board and board[-1] is None:
+    while len(board) > dealt and board[-1] is None:  # a dealt card left unread stays, and is flagged
         board.pop()
     # A player can pay to see the cards that would have come after everyone else
     # folded (2026-12-25 14-11-22 at 563 s). They're shown faded on the board.
@@ -823,26 +836,35 @@ def _calls_while_away(
                 return
 
 
+def pots_from(put: dict[int, int], live: list[int]) -> tuple[dict[int, int], list[Pot]]:
+    """The uncalled bet by seat, and the pots, main pot first, from what each
+    seat `put` in and who is still in (`live`)."""
+    total, returned = dict(put), {}
+    ranked = sorted(total.items(), key=lambda kv: -kv[1])
+    if len(ranked) > 1 and ranked[0][1] > ranked[1][1] and ranked[0][0] in live:
+        seat, extra = ranked[0][0], ranked[0][1] - ranked[1][1]
+        returned = {seat: extra}
+        total[seat] -= extra
+    pots: list[Pot] = []
+    below = 0
+    for level in sorted({total[s] for s in live}):
+        amount = sum(min(v, level) - min(v, below) for v in total.values())
+        eligible = [s for s in live if total[s] >= level]
+        if amount and pots and pots[-1].eligible == eligible:
+            pots[-1].amount += amount
+        elif amount:
+            pots.append(Pot(amount, eligible))
+        below = level
+    return returned, pots
+
+
 def _settle(
     hand: Hand, play: _Round, now: dict[int, int], settled: dict[int, int], after: dict[int, int]
 ) -> None:
     """Return the uncalled bet, build the pots and see who was paid."""
-    total = dict(play.total)
-    ranked = sorted(total.items(), key=lambda kv: -kv[1])
-    if len(ranked) > 1 and ranked[0][1] > ranked[1][1] and ranked[0][0] in play.live:
-        seat, extra = ranked[0][0], ranked[0][1] - ranked[1][1]
-        hand.returned = {seat: extra}
-        total[seat] -= extra
-        now[seat] += extra
-    below = 0
-    for level in sorted({total[s] for s in play.live}):
-        amount = sum(min(v, level) - min(v, below) for v in total.values())
-        eligible = [s for s in play.live if total[s] >= level]
-        if amount and hand.pots and hand.pots[-1].eligible == eligible:
-            hand.pots[-1].amount += amount
-        elif amount:
-            hand.pots.append(Pot(amount, eligible))
-        below = level
+    hand.returned, hand.pots = pots_from(play.total, play.live)
+    for s, extra in hand.returned.items():
+        now[s] += extra
     hand.stack_end = {s: now[s] for s in play.seats}
     for s in play.live:
         if settled.get(s, now[s]) > now[s]:
@@ -897,26 +919,32 @@ def _reconcile_payouts(hand: Hand, live: list[int], now: dict[int, int], after: 
 
 
 def _assign_pots(hand: Hand) -> None:
+    if not assign_winners(hand.pots, hand.won):
+        hand.problems.append(NO_SPLIT)
+
+
+def assign_winners(pots: list[Pot], won: dict[int, int]) -> bool:
     """Which of the paid players won which pot: the assignment with the fewest
-    winners whose shares match what each was paid, give or take the rake."""
-    paid = set(hand.won)
+    winners whose shares match what each was paid, give or take the rake.
+    False if players were paid and no assignment matches."""
+    paid = set(won)
     options = []
-    for p in hand.pots:
+    for p in pots:
         able = [s for s in p.eligible if s in paid]
         options.append([c for n in range(1, len(able) + 1) for c in itertools.combinations(able, n)])
     if not paid or not all(options):
-        return
-    slack = MAX_RAKE * sum(p.amount for p in hand.pots) + len(hand.pots)
+        return True
+    slack = MAX_RAKE * sum(p.amount for p in pots) + len(pots)
     for chosen in sorted(itertools.product(*options), key=lambda c: sum(map(len, c))):
         share = dict.fromkeys(paid, 0.0)
-        for p, winners in zip(hand.pots, chosen, strict=True):
+        for p, winners in zip(pots, chosen, strict=True):
             for s in winners:
                 share[s] += p.amount / len(winners)
-        if all(-1 <= share[s] - hand.won[s] <= slack for s in paid):
-            for p, winners in zip(hand.pots, chosen, strict=True):
+        if all(-1 <= share[s] - won[s] <= slack for s in paid):
+            for p, winners in zip(pots, chosen, strict=True):
                 p.winners = list(winners)
-            return
-    hand.problems.append("payouts don't match any split of the pots")
+            return True
+    return False
 
 
 def _check(hand: Hand, pots_shown: list[tuple[float, int]], totals: list[int]) -> None:
@@ -936,7 +964,7 @@ def _check(hand: Hand, pots_shown: list[tuple[float, int]], totals: list[int]) -
         hand.problems.append(f"{len(hand.board)} board cards")
     cards = [c for c in hand.hero_cards + hand.board + hand.rabbit + [c for cs in hand.shown.values() for c in cs] if c]
     if len(set(cards)) < len(cards):
-        hand.problems.append("the same card twice")
+        hand.problems.append(CARD_TWICE)
 
 
 def canonical_names(hands: list[Hand]) -> None:
@@ -1033,14 +1061,15 @@ def to_json(hand: Hand, video: str) -> dict:
 
 def write(hands: list[Hand], video: str, path: Path, annotate: Callable[[list[dict]], None] | None = None) -> list[dict]:
     """Writes the hands as JSON lines, after `annotate` (the equity pass)
-    adds to them, and returns what was written."""
+    adds to them, and returns what was written. Written aside and swapped in,
+    so the review page never reads half a file."""
     rows = [to_json(h, video) for h in hands]
     if annotate:
         annotate(rows)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w") as f:
-        for row in rows:
-            f.write(json.dumps(row) + "\n")
+    part = path.with_name(f"{path.name}.{os.getpid()}.part")
+    part.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    part.replace(path)
     return rows
 
 
