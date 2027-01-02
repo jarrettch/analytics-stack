@@ -28,6 +28,7 @@ export interface MarketGame {
   volume24h: number;
   openInterest: number;
   liquidity: number | null;
+  /** The side favored 24 hours ago, which may be the underdog now. */
   favorite: MarketOutcome | null;
   outcomes: MarketOutcome[];
   url: string | null;
@@ -51,6 +52,7 @@ export interface TreemapPayload {
 export interface DrilldownMarket {
   id: string;
   label: string;
+  /** The side `price` belongs to, with its price, e.g. "Georgia 10¢". Kalshi names the side in `label`. */
   sublabel: string | null;
   marketType: string;
   price: number | null;

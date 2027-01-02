@@ -382,7 +382,9 @@ export default function MarketsPage() {
         count: flatDrilldownMarkets.length,
         topName: top ? top.market.label : "--",
         topVal: top ? formatAmount(marketMetricValue(top.market, activeMetric), unit) : "--",
-        moverName: biggestMove ? biggestMove.market.label : "--",
+        moverName: biggestMove
+          ? [biggestMove.market.label, biggestMove.market.sublabel].filter(Boolean).join(" · ")
+          : "--",
         moverDelta: biggestMove ? biggestMove.market.priceChange24h : null,
       };
     }
@@ -729,8 +731,8 @@ export default function MarketsPage() {
               <span>·</span>
               <span>
                 {selectedGame
-                  ? "Tile color = named side 24h shift (spread team / Over / Yes)"
-                  : "Tile color = 24h-ago favorite shift (green: holding, red: upset)"}
+                  ? "Tile color = 24h move of the side shown (moneylines: 24h-ago favorite)"
+                  : "Tile color = 24h move of the 24h-ago favorite (green: up, red: down)"}
               </span>
             </div>
             <div className="flex items-center gap-1.5">
