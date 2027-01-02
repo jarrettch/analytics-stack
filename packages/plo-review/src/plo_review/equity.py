@@ -7,10 +7,12 @@ Two things per hand, both from hands as `hands.to_json` writes them:
   player's share of the pot over every runout.
 - **All-in EV**, for the session line: a pot that stopped growing because a
   player in it was all-in before the river is valued at hero's equity when
-  its last chips went in, instead of at what the runout paid. Only when
-  everyone else in that pot showed their cards; never from a range. Each
-  pot (main and side) on its own street, net of its share of the rake;
-  uncalled bets never count.
+  its last chips went in, instead of at what the runout paid. Where someone
+  who had called into the pot folds on a later street, it's valued on that
+  street: until then they could still have won it. Only when everyone else
+  left in that pot showed their cards; never from a range. Each pot (main and
+  side) on its own street, net of its share of the rake; uncalled bets never
+  count.
 
 - **Equity against a range**, for the replayer only: on each street where
   hero is still in and an opponent's cards weren't shown, hero's equity
@@ -112,11 +114,13 @@ def _jobs(hand: dict, ranking: str | None = None) -> tuple[list[_Job], str | Non
     valued (None when they can, or it has none). `ranking` names the ranges'
     source; without it there's no equity against a range."""
     jobs: list[_Job] = []
-    board = [c for c in hand["board"] if c]
+    # Cut at the first unread card: a later card mustn't stand in for it.
+    board = hand["board"]
+    known_board = board[: board.index(None)] if None in board else board
     folded = _folded(hand)
     dealt = sorted({a["seat"] for a in hand["actions"]})
     for i, street in enumerate(STREETS):
-        if len(board) < BOARD_AT[street]:
+        if len(known_board) < BOARD_AT[street]:
             break
         live = [s for s in dealt if folded.get(s, 9) >= i]
         cards = [_cards(hand, s) for s in live]
@@ -148,17 +152,26 @@ def _jobs(hand: dict, ranking: str | None = None) -> tuple[list[_Job], str | Non
     if levels is None:
         return jobs, "its pots can't be rebuilt from the bets"
     put = _put_in(hand)
-    frozen: dict[int, list[int]] = {}  # street index -> pots whose last chips went in then
+    frozen: dict[int, list[int]] = {}  # street index -> pots settled by the runout from then
+    below = 0
     for k, (level, players) in enumerate(levels):
         capped = [went[s] for s in players if s in went and put[s] == level]
-        if len(players) < 2 or HERO not in players or not capped or max(capped) >= STREETS.index("river"):
+        left = [i for s, i in folded.items() if put.get(s, 0) > below]  # when those who paid into it and folded did
+        below = level
+        if len(players) < 2 or HERO not in players or not capped:
             continue
-        frozen.setdefault(max(capped), []).append(k)
+        street = max(capped + left)
+        if street < STREETS.index("river"):
+            frozen.setdefault(street, []).append(k)
     if not frozen:
         return jobs, None
     if len(board) < 5:
         return jobs, "the board didn't run out"
+    if any(not hand["pots"][k]["winners"] for ks in frozen.values() for k in ks):
+        return jobs, "it isn't known who won each pot"
     for i, ks in sorted(frozen.items()):
+        if len(known_board) < BOARD_AT[STREETS[i]]:
+            return jobs, "a board card wasn't read"
         seats = sorted({s for k in ks for s in levels[k][1]})
         cards = [_cards(hand, s) for s in seats]
         if not all(cards):
@@ -180,7 +193,8 @@ def _paid_by_pot(hand: dict) -> list[float]:
     the same one: all from the main pot at 2026-12-25 14-11-22 190 s, from each
     pot by size at 2026-12-12 17-50-07 352 s. So it's solved from what each
     player was paid: pots with the same winners are taken together, and only
-    those are split by size."""
+    those are split by size. Where the payouts don't settle it, every pot
+    pays the rake by its size."""
     pots = hand["pots"]
     amounts = [_cents(p["amount"]) for p in pots]
     groups: dict[frozenset[int], list[int]] = {}
@@ -191,10 +205,15 @@ def _paid_by_pot(hand: dict) -> list[float]:
     order = list(groups)
     a = np.array([[1 / len(g) if s in g else 0 for g in order] for s in seats])
     b = np.array([won.get(s, 0) for s in seats], float)
-    paid = np.zeros(len(order))
+    fits = False
     if len(seats) and len(order):
-        paid, *_ = np.linalg.lstsq(a, b, rcond=None)
-    fits = len(seats) > 0 and np.all(np.abs(a @ paid - b) <= 1.01)
+        paid, _, rank, _ = np.linalg.lstsq(a, b, rcond=None)
+        sizes = np.array([sum(amounts[k] for k in groups[g]) for g in order], float)
+        fits = (
+            rank == len(order)  # otherwise many splits fit, and this is just one of them
+            and bool(np.all(np.abs(a @ paid - b) <= 1.01))
+            and bool(np.all((paid >= -1.01) & (paid <= sizes + 1.01)))
+        )
     out = [float(x) for x in amounts]
     if not fits:  # fall back to the rake by size
         rake, total = _cents(hand["rake"]), sum(amounts)
@@ -287,7 +306,8 @@ def ev_line(hands: list[dict]) -> dict:
 def find_engine() -> Path | None:
     """`$PLO_ENGINE`, or the release build in this repo's plo-engine."""
     if env := os.environ.get("PLO_ENGINE"):
-        return Path(env)
+        built = Path(env).expanduser()
+        return built if built.exists() else None
     built = Path(__file__).resolve().parents[3] / "plo-engine" / "target" / "release" / "equity"
     return built if built.exists() else None
 
@@ -295,7 +315,8 @@ def find_engine() -> Path | None:
 def find_ranking() -> Path | None:
     """`$PLO_RANKING`, or the newest trainer dataset's pass-1 CSV."""
     if env := os.environ.get("PLO_RANKING"):
-        return Path(env)
+        named = Path(env).expanduser()
+        return named if named.exists() else None
     found = sorted(Path.home().glob("plo5-data/*/pass1.csv"))
     return found[-1] if found else None
 
@@ -316,7 +337,10 @@ def engine(binary: Path, memo: Path | None = None, ranking: Path | None = None) 
     known: dict[str, dict] = {}
     if memo and memo.exists():
         for line in memo.read_text().splitlines():
-            row = json.loads(line)
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:  # a run stopped while writing: that answer is worked out again
+                continue
             known[row["key"]] = row["answer"]
 
     def run(requests: list[dict]) -> list[dict]:

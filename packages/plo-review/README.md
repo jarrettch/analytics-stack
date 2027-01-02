@@ -14,5 +14,7 @@ uv run --extra ocr plo-review calibrate "~/Movies/2026-12-12 17-50-07.mov" --eve
 uv run plo-review cards "~/Poker/Sessions/2026-12-16 21-33-31.mp4" --every 5 --out /tmp/cards   # read board and hero cards
 uv run --extra ocr plo-review reads "~/Poker/Sessions/2026-12-14 23-49-01.mp4"   # frame-reads cache -> ~/Poker/plo-review/cache/
 uv run plo-review hands "2026-12-14 23-49-01" --all   # hand histories from the cache -> ~/Poker/plo-review/hands/ (seconds, no video)
+uv run --extra ocr plo-review queue "2026-12-14 23-49-01"   # dropped reads in flagged hands, with a crop of each -> ~/Poker/plo-review/queue/
+uv run plo-review clips "2026-12-14 23-49-01"   # cut the hands worth keeping -> ~/Poker/plo-review/clips/ (needs ffmpeg)
 uv run pytest
 ```

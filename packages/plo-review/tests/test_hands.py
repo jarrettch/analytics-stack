@@ -1,6 +1,7 @@
 """Hand reconstruction from frame-reads cache rows (no video, no OCR)."""
 
 import json
+from collections import Counter
 
 import pytest
 
@@ -702,3 +703,101 @@ def test_a_card_read_twice_equally_stays_flagged():
     h = _showdown(Cache([10, 20, 30, 40]), "Ah Kh Qd Td 4s")
     assert h.board[-1] == "Td" and h.shown[2][3] == "Td"
     assert "the same card twice" in h.problems and not h.resolved
+
+
+def test_a_moment_of_another_read_does_not_give_up_a_card():
+    """The river reads Td but for a flicker; seat 2's card only ever reads Td.
+    Nothing says which is wrong, so neither changes and the hand is flagged."""
+    c = Cache([10, 20, 30, 40])
+    _simple(c)
+    c.chips(28, 0, 0.80, "CALL")
+    c.board(30, "9h")
+    c.board(32, "Td")
+    c.put(33, "board4", "Jd")
+    c.put(33.2, "board4", "Td")
+    c.put(34, "seat2.shown", "Ah Kh Qd Td 4s")
+    c.pay(38, 2, 3.27)
+    c.put(39, "seat2.shown", "none")
+    c.deal(42)
+    h = c.hands()[0]
+    assert h.board[-1] == "Td" and h.shown[2][3] == "Td"
+    assert "the same card twice" in h.problems and not h.resolved
+
+
+def test_one_deck_settles_only_the_slots_that_read_a_card_less():
+    a, b, c = ("shown", 1, 0), ("shown", 2, 0), ("shown", 3, 0)
+    chosen, changed = hands._one_deck({a: Counter(Td=5), b: Counter(Td=5), c: Counter(Td=3, Tc=2)})
+    assert chosen == {a: "Td", b: "Td", c: "Tc"} and len(changed) == 1
+    assert hands._one_deck({a: Counter(Td=0.0)}) == ({a: "Td"}, [])  # read for no time at all
+
+
+def test_a_dealt_card_left_unread_is_flagged():
+    """The river gives its card up to seat 2 and has no other read left."""
+    c = Cache([10, 20, 30, 40])
+    _simple(c)
+    c.chips(28, 0, 0.80, "CALL")
+    c.board(30, "9h")
+    c.board(32, "Ah")
+    c.put(34, "board4", "9h")
+    c.put(36, "board4", "Ah")
+    c.put(36.5, "seat2.shown", "Ah Kh Qd Jc 4s")
+    c.pay(38, 2, 3.27)
+    c.put(39, "seat2.shown", "none")
+    c.deal(42)
+    h = c.hands()[0]
+    assert h.board == ["Ts", "5d", "3c", "9h", None] and "board card missing" in h.problems
+
+
+def test_rabbit_hunt_after_a_last_fold_that_was_not_seen():
+    c = Cache([10, 20, 30, 40])
+    _simple(c)
+    c.pay(30, 2, 1.60)  # hero's fold never read
+    c.board(32, "9h~")
+    c.board(32.1, "2c~")
+    c.deal(36)
+    h = c.hands()[0]
+    assert (h.board, h.rabbit, h.problems) == (["Ts", "5d", "3c"], ["9h", "2c"], [])
+    assert _acts(h, "flop")[-1] == (0, "FOLD", 0) and h.actions[-1].inferred
+
+
+def test_a_board_already_out_when_the_table_comes_back_is_the_board():
+    c = Cache([10, 20, 30, 40])
+    _simple(c)
+    c.label(28, 0, "FOLD")
+    c.pay(30, 2, 1.60)
+    c.event(33, "hidden")
+    c.event(60, "visible")
+    for i, card in enumerate(HOLE):
+        c.put(60, f"hero{i}", "none")
+        c.put(60.1, f"hero{i}", card)
+    for i, card in enumerate(["9h", "8d", "2c"]):
+        c.put(60.05, f"board{i}", card)
+    c.put(60.05, "seat0.button", "no")
+    c.put(60.05, "seat1.button", "yes")
+    c.put(60.05, "pot", "0")
+    c.pot = 88
+    c.put(60.1, "pot", "0.88")
+    c.chips(68, 2, 0.50, "BET")
+    c.label(70, 0, "FOLD")
+    c.pay(74, 2, 1.30)
+    c.deal(85)
+    h = next(h for h in c.hands() if 55 < h.start < 65)
+    assert h.incomplete and (h.board, h.rabbit) == (["9h", "8d", "2c"], [])
+
+
+def test_writing_hands_leaves_no_half_file(tmp_path):
+    c = Cache([10, 20, 30, 40])
+    _simple(c)
+    path = tmp_path / "h.jsonl"
+    path.write_text("old\n")
+
+    def fails(rows):
+        raise RuntimeError("the engine stopped")
+
+    with pytest.raises(RuntimeError):
+        hands.write(c.hands(), "x.mov", path, fails)
+    assert path.read_text() == "old\n"
+    with path.open() as reader:  # opened before the write: it still reads the whole old file
+        hands.write(c.hands(), "x.mov", path)
+        assert reader.read() == "old\n"
+    assert [p.name for p in tmp_path.iterdir()] == ["h.jsonl"] and len(path.read_text().splitlines()) == 1

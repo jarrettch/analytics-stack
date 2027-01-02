@@ -1,6 +1,8 @@
 """The equity pass, on hands as `hands.to_json` writes them. A fake engine
 stands in for plo-engine except in the last test."""
 
+import json
+
 import pytest
 
 from plo_review import equity
@@ -220,3 +222,55 @@ def test_the_engine_deals_from_the_trainer_ranking(tmp_path):
     assert answer["trials"] == 4000
     assert answer["known"][0] + answer["ranged"] == pytest.approx(1.0)
     assert 0 < answer["std_error"][0] < 0.02
+
+
+def _three_way_all_in(fold_street):
+    """Seat 5 is all-in preflop; hero and seat 3 call, and seat 3 folds later."""
+    actions = [
+        act("preflop", 3, "POST_BB", 0.10),
+        act("preflop", 5, "RAISE", 1.00, all_in=True),
+        act("preflop", 0, "CALL", 1.00),
+        act("preflop", 3, "CALL", 0.90),
+        act(fold_street, 0, "BET", 2.00),
+        act(fold_street, 3, "FOLD"),
+    ]
+    pots = [{"amount": 3.00, "eligible_seats": [0, 5], "winners": [5]}]
+    return hand(actions, pots, {"5": 3.00}, hero_net=-1.0, shown={"5": SEAT5}, uncalled={"0": 2.00})
+
+
+def test_a_pot_waits_for_the_last_player_who_called_into_it_to_fold():
+    h = _three_way_all_in("flop")
+    fake = Fake({"": [[0.5, 0.5]], "9s4s2h": [[0.6, 0.4]], "9s4s2h5s": [[0.7, 0.3]], "9s4s2h5sKd": [[1, 0]]})
+    equity.annotate([h], fake)
+    assert [(p["street"], p["hero_ev"]) for p in h["equity"]["all_in"]] == [("flop", 1.80)]
+    # Folding on the river leaves nothing to chance: the pot is what it paid.
+    h = _three_way_all_in("river")
+    equity.annotate([h], Fake({k: [[1, 0]] for k in ("", "9s4s2h", "9s4s2h5s", "9s4s2h5sKd")}))
+    assert h["equity"]["all_in"] == [] and h["equity"]["hero_ev_net"] == -1.0
+
+
+def test_an_unread_board_card_is_not_skipped_over():
+    h = heads_up_flop_all_in(board=["9s", None, "2h", "5s", "Kd"])
+    fake = Fake({"": [[0.5, 0.5]]})
+    equity.annotate([h], fake)
+    assert [r["board"] for r in fake.requests] == [""]
+    assert h["equity"]["all_in_skipped"] == "a board card wasn't read"
+
+
+def test_a_pot_without_a_known_winner_is_not_valued():
+    h = heads_up_flop_all_in()
+    h["pots"][0]["winners"] = []
+    equity.annotate([h], Fake({k: [[0.5, 0.5]] for k in ("", "9s4s2h", "9s4s2h5s", "9s4s2h5sKd")}))
+    assert h["equity"]["all_in"] == [] and h["equity"]["all_in_skipped"] == "it isn't known who won each pot"
+
+
+def test_payouts_that_fit_many_splits_fall_back_to_the_pots_sizes():
+    pots = [{"amount": a, "eligible_seats": w, "winners": w} for a, w in ((1.0, [0, 1]), (8.0, [0]), (0.5, [1]))]
+    assert equity._paid_by_pot({"pots": pots, "won": {"0": 8.5, "1": 1.0}, "rake": 0}) == [100, 800, 50]
+
+
+def test_a_cut_off_line_in_the_answers_file_is_passed_over(tmp_path):
+    request = {"hands": ["AhKh7c6d2s", "9c9d8s5c3d"], "board": "9s4h2h5s"}
+    memo = tmp_path / "equity.jsonl"
+    memo.write_text(json.dumps({"key": equity._key(request), "answer": {"runouts": 38}}) + '\n\n{"key": "cut')
+    assert equity.engine(tmp_path / "missing", memo)([request]) == [{"runouts": 38}]
