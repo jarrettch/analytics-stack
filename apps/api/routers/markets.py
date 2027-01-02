@@ -317,6 +317,24 @@ def _poly_event_status(event: dict) -> Literal["live", "upcoming", "ended"]:
     return "upcoming"
 
 
+def _pick_anchor_favorite(outcomes: list[dict]) -> dict | None:
+    """Anchor a game tile to the 24h-ago favorite so upsets stay red.
+
+    Using max(current_price) flips to the underdog once it crosses 50c,
+    which turns upsets green instead of red.
+    """
+    priced = [o for o in outcomes if o.get("price") is not None]
+    if not priced:
+        return None
+
+    def baseline(outcome: dict) -> float:
+        price = outcome["price"]
+        delta = outcome.get("priceChange24h")
+        return price - delta if delta is not None else price
+
+    return max(priced, key=baseline)
+
+
 def _poly_extract_outcomes(market: dict | None) -> tuple[list[dict], dict | None]:
     if not market:
         return [], None
@@ -344,9 +362,7 @@ def _poly_extract_outcomes(market: dict | None) -> tuple[list[dict], dict | None
             "volume24h": _round2(mkt_vol24) if idx == 0 else None,
         })
 
-    priced = [o for o in outcomes if o["price"] is not None]
-    favorite = max(priced, key=lambda o: o["price"]) if priced else None
-    return outcomes, favorite
+    return outcomes, _pick_anchor_favorite(outcomes)
 
 
 def normalize_polymarket_event(event: dict, league: LeagueConfig) -> dict | None:
@@ -465,9 +481,18 @@ def normalize_polymarket_game_detail(
             bucket = buckets.setdefault(cat_id, {"id": cat_id, "label": cat_label, "markets": []})
 
             outcomes, favorite = _poly_extract_outcomes(market)
-            lead_price = favorite["price"] if favorite else (outcomes[0]["price"] if outcomes else None)
-            lead_delta = favorite["priceChange24h"] if favorite else (outcomes[0]["priceChange24h"] if outcomes else None)
-            lead_name = favorite["name"] if favorite else ""
+            # For moneyline, anchor to the 24h-ago favorite (matches the overview tile).
+            # For spreads, totals, and props, anchor to outcome[0] (the named side:
+            # e.g. Georgia -17.5, Over 52.5, Yes) so losing lines turn red instead of
+            # flipping to the winning side and showing green.
+            lead = (
+                favorite
+                if cat_id == "moneyline" and favorite
+                else (outcomes[0] if outcomes else favorite)
+            )
+            lead_price = lead["price"] if lead else None
+            lead_delta = lead["priceChange24h"] if lead else None
+            lead_name = lead["name"] if lead else ""
             sublabel = (
                 f"{lead_name} {round(lead_price * 100)}¢"
                 if lead_price is not None and lead_name
@@ -604,8 +629,7 @@ def normalize_kalshi_event(event: dict, league: LeagueConfig, *, now: datetime) 
         return None
 
     status, start_iso = _kalshi_status(markets, now)
-    priced = [o for o in outcomes if o["price"] is not None]
-    favorite = max(priced, key=lambda o: o["price"]) if priced else None
+    favorite = _pick_anchor_favorite(outcomes)
 
     event_ticker = str(event.get("event_ticker") or "")
     suffix = kalshi_event_suffix(event_ticker)

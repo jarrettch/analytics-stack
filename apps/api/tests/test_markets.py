@@ -163,6 +163,45 @@ def test_polymarket_game_detail_groups_categories_and_drops_dust():
     assert "props" not in cat_ids
     assert detail["unit"] == "usd"
 
+    # Spread tile stays anchored to outcome[0] (Bengals -10.5) even when losing at 12.5c,
+    # so its delta remains -0.40 (red) instead of flipping to Ravens (+0.40 green).
+    spread_mkt = detail["categories"][1]["markets"][0]
+    assert spread_mkt["label"] == "Bengals -10.5"
+    assert spread_mkt["sublabel"] == "Bengals 12¢"
+    assert spread_mkt["price"] == pytest.approx(0.125)
+    assert spread_mkt["priceChange24h"] == pytest.approx(-0.4)
+
+
+def test_overview_upset_stays_anchored_to_24h_favorite():
+    cfb = markets.LEAGUE_BY_ID["cfb"]
+    # Georgia was 75c favorite 24h ago (outcome 1), collapsed to 10c (-0.65); BYU jumped 25c -> 90c (+0.65).
+    upset_event = _poly_event(
+        slug="cfb-byu-ga-2027-01-01",
+        title="BYU vs. Georgia",
+        ml_prices=["0.90", "0.10"],
+        ml_change=0.65,
+    )
+    upset_event["markets"][0]["outcomes"] = json.dumps(["BYU", "Georgia"])
+    game = markets.normalize_polymarket_event(upset_event, cfb)
+    assert game is not None
+    assert game["favorite"]["name"] == "Georgia"
+    assert game["favorite"]["price"] == pytest.approx(0.10)
+    assert game["favorite"]["priceChange24h"] == pytest.approx(-0.65)
+
+    # Same behavior on Kalshi when a pregame favorite collapses below 50c.
+    nfl = markets.LEAGUE_BY_ID["nfl"]
+    kalshi_upset = _kalshi_game_event()
+    # CIN was 0.80 -> 0.20 (-0.60); BAL was 0.20 -> 0.80 (+0.60).
+    kalshi_upset["markets"][0]["last_price_dollars"] = "0.2000"
+    kalshi_upset["markets"][0]["previous_price_dollars"] = "0.8000"
+    kalshi_upset["markets"][1]["last_price_dollars"] = "0.8000"
+    kalshi_upset["markets"][1]["previous_price_dollars"] = "0.2000"
+    k_game = markets.normalize_kalshi_event(kalshi_upset, nfl, now=datetime(2027, 1, 1, 3, 20, tzinfo=UTC))
+    assert k_game is not None
+    assert k_game["favorite"]["name"] == "Cincinnati"
+    assert k_game["favorite"]["price"] == pytest.approx(0.20)
+    assert k_game["favorite"]["priceChange24h"] == pytest.approx(-0.60)
+
 
 def _poly_props_event(parent_slug: str = "nfl-bal-cin-2027-01-01") -> dict:
     return {

@@ -727,7 +727,11 @@ export default function MarketsPage() {
             <div className="flex items-center gap-2">
               <span>Tile size = {metricLabel(activeMetric)}</span>
               <span>·</span>
-              <span>Tile color = favorite 24h probability shift</span>
+              <span>
+                {selectedGame
+                  ? "Tile color = named side 24h shift (spread team / Over / Yes)"
+                  : "Tile color = 24h-ago favorite shift (green: holding, red: upset)"}
+              </span>
             </div>
             <div className="flex items-center gap-1.5">
               <span className="text-rose-400">-25pp</span>
