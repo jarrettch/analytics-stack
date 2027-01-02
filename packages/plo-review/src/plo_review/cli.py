@@ -213,6 +213,42 @@ def _hands(args: argparse.Namespace) -> int:
     return 0
 
 
+def _clips(args: argparse.Namespace) -> int:
+    import json
+    import os
+
+    from . import clips, reads
+
+    review = reads.cache_dir().parent
+    stem = Path(args.recording).stem
+    hands_file = review / "hands" / f"{stem}.jsonl"
+    if not hands_file.exists():
+        print(f"no hands for {stem}: run plo-review hands first")
+        return 1
+    rows = [json.loads(line) for line in hands_file.read_text().splitlines() if line.strip()]
+    if args.video:
+        video = Path(args.video).expanduser()
+    else:
+        dirs = os.environ.get("PLO_REVIEW_VIDEO_DIRS", "~/Poker/Sessions:~/Movies").split(":")
+        name = rows[0]["video_file"] if rows else ""
+        video = next((p for d in dirs if d and (p := Path(d).expanduser() / name).exists()), Path(name))
+    if not video.exists():
+        print(f"recording not found: {video.name} (pass --video PATH, or set PLO_REVIEW_VIDEO_DIRS)")
+        return 1
+    out = review / "clips" / stem
+    index = clips.make(video, rows, out, every=args.all, top=args.top)
+    size = sum(c["bytes"] for c in index["clips"])
+    print(
+        f"{index['hands_clipped']} of {len(rows)} hands in {len(index['clips'])} clips, "
+        f"{size / 1e6:.0f} MB of the recording's {index['source_bytes'] / 1e9:.1f} GB -> {out}"
+    )
+    if any((review / "expected").glob(f"{stem}*")):
+        print("keep this recording: it has expected results, which the tests re-read from it")
+    else:
+        print("the recording isn't deleted; do that yourself once the clips are checked")
+    return 0
+
+
 def _calibrate(args: argparse.Namespace) -> int:
     import json
 
@@ -275,6 +311,12 @@ def main(argv: list[str] | None = None) -> int:
     hd.add_argument("--out", help="default: <assets>/../hands/<video name>.jsonl")
     hd.add_argument("--no-equity", action="store_true", help="skip the equity pass (plo-engine)")
     hd.set_defaults(func=_hands)
+    cl = sub.add_parser("clips", help="cut the hands worth keeping out of a recording, for review without it")
+    cl.add_argument("recording", help="the recording's name, as its hands file is named")
+    cl.add_argument("--all", action="store_true", help="every hand, not only flagged, all-in, big-pot and noted ones")
+    cl.add_argument("--top", type=int, default=10, help="how many of the biggest pots (default 10)")
+    cl.add_argument("--video", help="the recording, when it isn't in PLO_REVIEW_VIDEO_DIRS")
+    cl.set_defaults(func=_clips)
     for name, func, text in (
         ("seatmap", _seatmap, "draw the seat map on normalized tables, to check it against footage"),
         ("calibrate", _calibrate, "measure seat-map anchors from footage of one table size; prints a draft map"),

@@ -3,7 +3,7 @@
 import { useMemo, useRef, useState } from "react";
 
 import { clock, money, signedClass } from "../format";
-import { handKey, type CorrectionEntry, type Hand } from "../types";
+import { handKey, type Clip, type CorrectionEntry, type Hand } from "../types";
 import { Cards, HandView } from "./HandView";
 import { SessionChart } from "./SessionChart";
 
@@ -67,11 +67,14 @@ export function ReviewSession({
   id,
   hands,
   hasVideo,
+  clips,
   corrections,
 }: {
   id: string;
   hands: Hand[];
   hasVideo: boolean;
+  /** Used when the recording itself is gone. */
+  clips: Clip[] | null;
   corrections: Record<string, CorrectionEntry>;
 }) {
   const [filter, setFilter] = useState<Filter>("all");
@@ -90,11 +93,26 @@ export function ReviewSession({
     return list;
   }, [hands, filter, table]);
 
+  // Without the recording, play the clip holding the time, if there is one.
+  const [clip, setClip] = useState<Clip | null>(null);
+  const useClips = !hasVideo && clips !== null && clips.length > 0;
   const seek = (t: number) => {
     const v = video.current;
     if (!v) return;
-    v.currentTime = Math.max(0, t - 1);
-    void v.play().catch(() => {});
+    const go = (at: number) => {
+      v.currentTime = Math.max(0, at - 1);
+      void v.play().catch(() => {});
+    };
+    if (!useClips) return go(t);
+    const next = clips.find((c) => t >= c.first_frame_ts && t < c.end_ts);
+    if (!next) {
+      v.pause();
+      setClip(null);
+      return;
+    }
+    if (next.file === clip?.file) return go(t - next.first_frame_ts);
+    setClip(next);
+    v.addEventListener("loadedmetadata", () => go(t - next.first_frame_ts), { once: true });
   };
   const open = (hand: Hand) => {
     setPicked(hand);
@@ -103,14 +121,29 @@ export function ReviewSession({
 
   return (
     <div className="space-y-6">
-      {hasVideo ? (
-        <video
-          ref={video}
-          className="max-h-[60vh] w-full rounded-md bg-black"
-          src={`/poker/review/video/${encodeURIComponent(id)}`}
-          controls
-          preload="metadata"
-        />
+      {hasVideo || useClips ? (
+        <div className="space-y-1">
+          <video
+            ref={video}
+            className="max-h-[60vh] w-full rounded-md bg-black"
+            src={
+              hasVideo
+                ? `/poker/review/video/${encodeURIComponent(id)}`
+                : clip
+                  ? `/poker/review/clip/${encodeURIComponent(id)}/${clip.file}`
+                  : undefined
+            }
+            controls
+            preload="metadata"
+          />
+          {useClips && (
+            <p className="font-mono text-[11px] text-muted-foreground">
+              {clip
+                ? `${clip.file}: recording ${clock(clip.first_frame_ts)}–${clock(clip.end_ts)}`
+                : `Playing from ${clips.length} clips; the recording isn't here. Hands outside the clips have no video.`}
+            </p>
+          )}
+        </div>
       ) : (
         <p className="rounded-md border border-border px-3 py-2 text-sm text-muted-foreground">
           The recording isn&apos;t in the video folders (PLO_REVIEW_VIDEO_DIRS), so jumping to the video is off.

@@ -18,7 +18,7 @@ import { readFile, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 
-import type { CorrectionEntry, Hand, SessionSummary } from "./types";
+import type { Clip, CorrectionEntry, Hand, SessionSummary } from "./types";
 
 const expand = (p: string) => (p.startsWith("~/") ? path.join(homedir(), p.slice(2)) : p);
 
@@ -96,6 +96,19 @@ export async function loadCorrections(id: string): Promise<Record<string, Correc
   const file = correctionsFile(id);
   if (!file || !existsSync(file)) return {};
   return ((JSON.parse(await readFile(file, "utf8")) as { hands?: Record<string, CorrectionEntry> }).hands ?? {});
+}
+
+export function clipsDir(id: string): string | null {
+  const dir = reviewDir();
+  return dir && isSessionId(id) ? path.join(dir, "clips", id) : null;
+}
+
+/** The session's clips (`plo-review clips`), or null if it has none. */
+export async function loadClips(id: string): Promise<Clip[] | null> {
+  const dir = clipsDir(id);
+  const index = dir && path.join(dir, "index.json");
+  if (!index || !existsSync(index)) return null;
+  return (JSON.parse(await readFile(index, "utf8")) as { clips: Clip[] }).clips;
 }
 
 /** The recording a session was read from, by the file name its hands name. */
