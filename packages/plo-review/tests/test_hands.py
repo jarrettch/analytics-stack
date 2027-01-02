@@ -797,5 +797,7 @@ def test_writing_hands_leaves_no_half_file(tmp_path):
     with pytest.raises(RuntimeError):
         hands.write(c.hands(), "x.mov", path, fails)
     assert path.read_text() == "old\n"
-    hands.write(c.hands(), "x.mov", path)
+    with path.open() as reader:  # opened before the write: it still reads the whole old file
+        hands.write(c.hands(), "x.mov", path)
+        assert reader.read() == "old\n"
     assert [p.name for p in tmp_path.iterdir()] == ["h.jsonl"] and len(path.read_text().splitlines()) == 1
