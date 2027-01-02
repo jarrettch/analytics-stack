@@ -400,6 +400,10 @@ pub fn vs_range_spot(
     }
     let all: Vec<Card> = known.iter().flatten().chain(board).chain(dead).copied().collect();
     let out = distinct_mask(&all).map_err(EquityError::Duplicate)?;
+    // Short of this, the loop completing the board would never find a card.
+    if 52 - all.len() < 5 * ranged + (5 - board.len()) {
+        return Err(EquityError::DeckShort);
+    }
     let holes: Vec<Hole> = known.iter().map(Hole::new).collect();
     let mut spot = Spot { known: vec![Tally::default(); known.len()], ..Spot::default() };
     let mut opponents = vec![[Card::from_index(0); 5]; ranged];
@@ -684,5 +688,9 @@ mod tests {
             vs_range_spot(&[hero, hero], &[], &[], &range, 1, 10, &mut rng),
             Err(EquityError::Duplicate(crate::card::DuplicateCard(hero[0])))
         );
+        // 5 opponents and a board need 30 cards; 20 dead ones leave 27.
+        let all = Range::top(classes(), &id_order(), 1.0);
+        let dead = crate::card::parse_cards("AsAdAcKsKdKcQsQhQdQcJsJhJdJcTsThTdTc9s9h").unwrap();
+        assert_eq!(vs_range_spot(&[hero], &[], &dead, &all, 5, 10, &mut rng), Err(EquityError::DeckShort));
     }
 }

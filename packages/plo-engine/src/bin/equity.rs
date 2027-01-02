@@ -110,8 +110,8 @@ fn answer(request: &Value, ranges: &mut Ranges) -> Result<Value, String> {
         let trials = u32::try_from(trials).map_err(|_| "trials: too many")?;
         let spot = vs_range_spot(&hands, &board, &dead, range, ranged, trials, &mut Rng::new(seed))
             .map_err(|e| e.to_string())?;
-        if spot.ranged.trials == 0 {
-            return Err("no deal fitted the range around the known cards".into());
+        if spot.ranged.trials < 2 {
+            return Err("too few deals fitted the range around the known cards".into());
         }
         return Ok(json!({
             "known": spot.known.iter().map(|t| t.equity()).collect::<Vec<_>>(),

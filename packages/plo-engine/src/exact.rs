@@ -1,9 +1,9 @@
 //! Exact PLO5 equity for known hands: every runout of the remaining deck.
 //!
 //! For reviewing hands where everyone's cards were shown (an all-in, or a
-//! showdown), so there's no random opponent to simulate and no player cap:
-//! preflop heads-up is C(42, 5) = 850,668 runouts, and each extra hand
-//! shrinks the deck. A hand can be in some pots and not others (side pots),
+//! showdown), so there's no random opponent to simulate. Up to [`MAX_HANDS`]
+//! hands, a full table: preflop heads-up is C(42, 5) = 850,668 runouts, and
+//! each extra hand shrinks the deck. A hand can be in some pots and not others (side pots),
 //! so each pot is scored over its own players.
 //!
 //! Shares are tallied as integers in units of 1/840 of a pot (840 is the
@@ -29,8 +29,10 @@ pub enum EquityError {
     HandCount(usize),
     /// A pot names a hand that doesn't exist.
     PotHand(usize),
+    /// A pot names the same hand twice.
+    PotRepeat(usize),
     EmptyPot,
-    /// The deck can't complete the board.
+    /// The deck can't fill the hands to deal and the board.
     DeckShort,
     /// Opponents to deal from a range: 1 to `sim::MAX_RANGED`.
     RangedCount(usize),
@@ -43,8 +45,9 @@ impl fmt::Display for EquityError {
             EquityError::BoardSize(n) => write!(f, "a board has 0, 3, 4 or 5 cards, not {n}"),
             EquityError::HandCount(n) => write!(f, "between 1 and {MAX_HANDS} hands, not {n}"),
             EquityError::PotHand(i) => write!(f, "a pot names hand {i}, which isn't given"),
+            EquityError::PotRepeat(i) => write!(f, "a pot names hand {i} twice"),
             EquityError::EmptyPot => write!(f, "a pot has no players"),
-            EquityError::DeckShort => write!(f, "not enough cards left to complete the board"),
+            EquityError::DeckShort => write!(f, "not enough cards left to deal"),
             EquityError::RangedCount(n) => {
                 write!(f, "between 1 and {} opponents from a range, not {n}", crate::sim::MAX_RANGED)
             }
@@ -86,6 +89,9 @@ pub fn exact_equity(
         }
         if let Some(&i) = pot.iter().find(|&&i| i >= hands.len()) {
             return Err(EquityError::PotHand(i));
+        }
+        if let Some((_, &i)) = pot.iter().enumerate().find(|&(at, i)| pot[..at].contains(i)) {
+            return Err(EquityError::PotRepeat(i));
         }
     }
     let known: Vec<Card> = hands.iter().flatten().chain(board).chain(dead).copied().collect();
@@ -251,5 +257,7 @@ mod tests {
         assert_eq!(exact_equity(&[], &[], &[], &[]), Err(EquityError::HandCount(0)));
         assert_eq!(exact_equity(&[a], &[], &[], &[vec![0, 1]]), Err(EquityError::PotHand(1)));
         assert_eq!(exact_equity(&[a], &[], &[], &[vec![]]), Err(EquityError::EmptyPot));
+        let b = hand("QdQcJdJc3h");
+        assert_eq!(exact_equity(&[a, b], &[], &[], &[vec![0, 0, 1]]), Err(EquityError::PotRepeat(0)));
     }
 }
