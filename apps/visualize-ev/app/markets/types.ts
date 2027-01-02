@@ -28,7 +28,6 @@ export interface MarketGame {
   volume24h: number;
   openInterest: number;
   liquidity: number | null;
-  marketsCount: number;
   favorite: MarketOutcome | null;
   outcomes: MarketOutcome[];
   url: string | null;
