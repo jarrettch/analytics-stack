@@ -25,6 +25,7 @@ import difflib
 import itertools
 import json
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -1030,11 +1031,17 @@ def to_json(hand: Hand, video: str) -> dict:
     }
 
 
-def write(hands: list[Hand], video: str, path: Path) -> None:
+def write(hands: list[Hand], video: str, path: Path, annotate: Callable[[list[dict]], None] | None = None) -> list[dict]:
+    """Writes the hands as JSON lines, after `annotate` (the equity pass)
+    adds to them, and returns what was written."""
+    rows = [to_json(h, video) for h in hands]
+    if annotate:
+        annotate(rows)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w") as f:
-        for h in hands:
-            f.write(json.dumps(to_json(h, video)) + "\n")
+        for row in rows:
+            f.write(json.dumps(row) + "\n")
+    return rows
 
 
 def summary(hand: Hand) -> str:

@@ -169,7 +169,7 @@ def _reads(args: argparse.Namespace) -> int:
 
 
 def _hands(args: argparse.Namespace) -> int:
-    from . import hands, reads
+    from . import equity, hands, reads
 
     cache = Path(args.cache).expanduser()
     if not cache.exists():
@@ -178,12 +178,22 @@ def _hands(args: argparse.Namespace) -> int:
     video = next((r["video"] for r in rows if r.get("event") == "meta"), cache.stem)
     found = hands.build(rows)
     path = Path(args.out).expanduser() if args.out else reads.cache_dir().parent / "hands" / cache.name
-    hands.write(found, video, path)
+    binary = None if args.no_equity else equity.find_engine()
+    annotate = (lambda rows: equity.annotate(rows, equity.engine(binary, reads.cache_dir() / "equity.jsonl"))) if binary else None
+    rows = hands.write(found, video, path, annotate)
     for h in found:
         if args.all or h.problems:
             print(hands.summary(h))
     whole = [h for h in found if not h.incomplete]
     clean = sum(not h.problems for h in whole)
+    if binary:
+        line = equity.ev_line(rows)
+        print(
+            f"all-in EV: {line['all_in_pots']} all-in pots; over {line['hands']} hands with a known result, "
+            f"hero net {line['hero_net']:+.2f}, all-in EV {line['hero_ev_net']:+.2f}"
+        )
+    elif not args.no_equity:
+        print("no equity: build plo-engine's equity command (cargo build --release --bin equity) or set PLO_ENGINE")
     print(f"{len(found)} hands, {len(found) - len(whole)} partly off screen; {clean} of the other {len(whole)} reconcile -> {path}")
     return 0
 
@@ -248,6 +258,7 @@ def main(argv: list[str] | None = None) -> int:
     hd.add_argument("cache", help="the cache file, or the recording's name")
     hd.add_argument("--all", action="store_true", help="print every hand, not only those that don't add up")
     hd.add_argument("--out", help="default: <assets>/../hands/<video name>.jsonl")
+    hd.add_argument("--no-equity", action="store_true", help="skip the equity pass (plo-engine)")
     hd.set_defaults(func=_hands)
     for name, func, text in (
         ("seatmap", _seatmap, "draw the seat map on normalized tables, to check it against footage"),

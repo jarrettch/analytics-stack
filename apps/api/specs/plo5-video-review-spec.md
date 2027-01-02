@@ -208,6 +208,11 @@ Invokes `plo-engine` as a **Rust CLI reading and writing JSON lines** (no PyO3/m
 
 - **`plo-engine` work (Milestone 9):** add partial boards (flop/turn/river), dead cards, known opponent hands, and **exact enumeration on all streets** for known-hand all-ins (no player cap; the existing `MAX_PLAYERS = 6` stays only on the random-opponent simulator).
 - **All-in EV line:** computed **only from hands where remaining opponents' cards are revealed**. Calculate per pot (main pot and each side pot separately), net of rake and uncalled bets, frozen on the street where betting closes for that pot. Record all-in EV vs actual result for the session **all-in EV line** (the thing the site doesn't show).
+- **Built 2027-01-01:** `plo-engine`'s `exact` module and `equity` binary (JSON lines: `hands`, `board` of 0/3/4/5 cards, optional `dead` and `pots`; each pot scored over its own hands, ties split exactly; preflop heads-up is 850,668 runouts in about 0.25 s). `plo-review hands` runs the pass after building hands (skip with `--no-equity`), finding the binary at `$PLO_ENGINE` or `packages/plo-engine/target/release/equity`; answers are remembered in `cache/equity.jsonl`. Each hand gets `equity: {by_street, all_in, hero_ev_net}`:
+  - `by_street`: each player's share on every street where everyone still in has known cards.
+  - `all_in`: a pot is valued when a player in it was all-in before the river; it's frozen on the street of that all-in (the last one, if several players capped it at the same level), so a main pot can freeze on the flop and a side pot on the turn. Only when hero is in it and everyone else in it showed; otherwise `all_in_skipped` says why (partly off screen, doesn't reconcile, cards not shown, board didn't run out). Pots are rebuilt from the bets and must match the hand's pots.
+  - **Rake by pot:** the client doesn't show it, and it isn't always taken the same way: all from the main pot at 2026-12-25 14-11-22 190 s, from each pot by size at 2026-12-12 17-50-07 352 s. So each pot's payout is solved from what each player was paid; only pots with the same winners are split by size. This reproduces the payouts on all 14 hands with valued pots.
+  - The session line (`all-in EV` in the `hands` output) sums `hero_ev_net` over hands whose result is known; a hand with nothing valued counts at its result. On the current caches: 17 all-in pots valued; 2026-12-25 14-11-22 hero net −124.98 against all-in EV −25.16.
 - **Unrevealed spots (e.g. hero facing a big bet):** compute hero equity vs a range width (default `r50`, capping ranged opponents at 5 on 8-max) for display in the hand replayer only. Label it explicitly as an **unfiltered preflop range**, and never mix ranged estimates into the all-in EV line.
 
 ## Review UI (`/poker/review`) and storage
@@ -242,7 +247,7 @@ Python (OpenCV for decoding and matching, numpy, ocrmac), `plo-engine` Rust CLI 
 6. Single-table state machine (rake, side pots, uncalled bets, checks via card backs, chapter-marker flags) → hand histories; labeled 50-hand test set.
 7. Review queue for low-confidence reads (cleared answers feed back into the frame-reads cache and re-run the state machine).
 8. Multi-table (2, then 4).
-9. `plo-engine` additions (partial boards, dead cards, known hands, exact enumeration on all streets, JSON-lines CLI) + equity pass + all-in EV line.
+9. `plo-engine` additions (partial boards, dead cards, known hands, exact enumeration on all streets, JSON-lines CLI) + equity pass + all-in EV line. Done 2027-01-01 (§6) except equity against a range for unrevealed spots.
 10. Review UI with local `Range`-enabled video playback, `ffmpeg -c copy` clip extraction, and separate corrections/notes file.
 
 ## Resolved
