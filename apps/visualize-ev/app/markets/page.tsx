@@ -382,7 +382,9 @@ export default function MarketsPage() {
         count: flatDrilldownMarkets.length,
         topName: top ? top.market.label : "--",
         topVal: top ? formatAmount(marketMetricValue(top.market, activeMetric), unit) : "--",
-        moverName: biggestMove ? biggestMove.market.label : "--",
+        moverName: biggestMove
+          ? [biggestMove.market.label, biggestMove.market.sublabel].filter(Boolean).join(" · ")
+          : "--",
         moverDelta: biggestMove ? biggestMove.market.priceChange24h : null,
       };
     }
@@ -727,7 +729,11 @@ export default function MarketsPage() {
             <div className="flex items-center gap-2">
               <span>Tile size = {metricLabel(activeMetric)}</span>
               <span>·</span>
-              <span>Tile color = favorite 24h probability shift</span>
+              <span>
+                {selectedGame
+                  ? "Tile color = 24h move of the side shown (moneylines: 24h-ago favorite)"
+                  : "Tile color = 24h move of the 24h-ago favorite (green: up, red: down)"}
+              </span>
             </div>
             <div className="flex items-center gap-1.5">
               <span className="text-rose-400">-25pp</span>

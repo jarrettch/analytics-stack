@@ -265,6 +265,31 @@ def _round4(value: float | None) -> float | None:
     return round(value, 4) if value is not None else None
 
 
+def _pick_24h_ago_favorite(outcomes: list[dict]) -> dict | None:
+    """The side that was favored 24 hours ago, whatever its price is now.
+
+    Picking by current price would switch to the underdog once it passes 50c, so
+    an upset would show as a gain.
+    """
+    priced = [o for o in outcomes if o["price"] is not None]
+    if not priced:
+        return None
+
+    baselines = [
+        _round4(o["price"] - o["priceChange24h"]) if o["priceChange24h"] is not None else None
+        for o in priced
+    ]
+    if None in baselines:
+        known = [b for b in baselines if b is not None]
+        if len(priced) == 2 and known:
+            # The two sides sum to about 1, so one old price gives the other.
+            baselines = [b if b is not None else 1 - known[0] for b in baselines]
+        else:
+            # Don't compare one side's old price with another's current one.
+            baselines = [o["price"] for o in priced]
+    return priced[baselines.index(max(baselines))]
+
+
 # --- Polymarket normalization -----------------------------------------------
 
 
@@ -341,9 +366,19 @@ def _poly_extract_outcomes(market: dict | None) -> tuple[list[dict], dict | None
             "volume24h": _round2(mkt_vol24) if idx == 0 else None,
         })
 
-    priced = [o for o in outcomes if o["price"] is not None]
-    favorite = max(priced, key=lambda o: o["price"]) if priced else None
-    return outcomes, favorite
+    return outcomes, _pick_24h_ago_favorite(outcomes)
+
+
+def _poly_title_names_first_outcome(market: dict, outcomes: list[dict]) -> bool:
+    """Whether a market is about its first outcome: the spread team, Over, or Yes.
+
+    Those tiles follow that side, so a losing line shows a drop. Moneylines (full game,
+    half or quarter) and races to N points name no side, so they follow the favorite.
+    """
+    if not outcomes:
+        return False
+    market_type = (market.get("sportsMarketType") or "").lower()
+    return "spread" in market_type or outcomes[0]["name"].lower() in {"over", "yes"}
 
 
 def normalize_polymarket_event(event: dict, league: LeagueConfig) -> dict | None:
@@ -460,9 +495,10 @@ def normalize_polymarket_game_detail(
             bucket = buckets.setdefault(cat_id, {"id": cat_id, "label": cat_label, "markets": []})
 
             outcomes, favorite = _poly_extract_outcomes(market)
-            lead_price = favorite["price"] if favorite else (outcomes[0]["price"] if outcomes else None)
-            lead_delta = favorite["priceChange24h"] if favorite else (outcomes[0]["priceChange24h"] if outcomes else None)
-            lead_name = favorite["name"] if favorite else ""
+            lead = outcomes[0] if _poly_title_names_first_outcome(market, outcomes) else favorite
+            lead_price = lead["price"] if lead else None
+            lead_delta = lead["priceChange24h"] if lead else None
+            lead_name = lead["name"] if lead else ""
             sublabel = (
                 f"{lead_name} {round(lead_price * 100)}¢"
                 if lead_price is not None and lead_name
@@ -599,8 +635,7 @@ def normalize_kalshi_event(event: dict, league: LeagueConfig, *, now: datetime) 
         return None
 
     status, start_iso = _kalshi_status(markets, now)
-    priced = [o for o in outcomes if o["price"] is not None]
-    favorite = max(priced, key=lambda o: o["price"]) if priced else None
+    favorite = _pick_24h_ago_favorite(outcomes)
 
     event_ticker = str(event.get("event_ticker") or "")
     suffix = kalshi_event_suffix(event_ticker)

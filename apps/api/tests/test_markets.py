@@ -168,6 +168,57 @@ def test_polymarket_game_detail_groups_categories_and_drops_dust():
     assert detail["unit"] == "usd"
 
 
+def _poly_market(market_type: str, outcomes: list[str], prices: list[str], change: float | None) -> dict:
+    return {
+        "id": market_type,
+        "question": market_type,
+        "sportsMarketType": market_type,
+        "volumeNum": 1_000.0,
+        "volume24hr": 1_000.0,
+        "outcomes": json.dumps(outcomes),
+        "outcomePrices": json.dumps(prices),
+        "oneDayPriceChange": change,
+    }
+
+
+@pytest.mark.parametrize(
+    ("market_type", "outcomes", "prices", "change", "sublabel", "delta"),
+    [
+        # These name a side, so they follow it even when it is losing.
+        ("spreads", ["Georgia", "BYU"], ["0.10", "0.90"], -0.4, "Georgia 10¢", -0.4),
+        ("q1_spreads", ["Georgia", "BYU"], ["0.10", "0.90"], -0.4, "Georgia 10¢", -0.4),
+        ("totals", ["Over", "Under"], ["0.20", "0.80"], -0.3, "Over 20¢", -0.3),
+        ("anytime_touchdowns", ["Yes", "No"], ["0.05", "0.95"], -0.5, "Yes 5¢", -0.5),
+        ("totals", ["Over", "Under"], ["0.20", "0.80"], None, "Over 20¢", None),
+        # These don't, so they follow the 24h-ago favorite: Georgia, listed second.
+        ("moneyline", ["BYU", "Georgia"], ["0.90", "0.10"], 0.65, "Georgia 10¢", -0.65),
+        ("first_half_moneyline", ["BYU", "Georgia"], ["0.00", "1.00"], -0.16, "Georgia 100¢", 0.16),
+        ("basketball_game_race_to_points", ["BYU", "Georgia"], ["0.90", "0.10"], 0.65, "Georgia 10¢", -0.65),
+    ],
+)
+def test_polymarket_game_detail_picks_the_side_each_tile_follows(
+    market_type, outcomes, prices, change, sublabel, delta
+):
+    event = {**_poly_event(), "markets": [_poly_market(market_type, outcomes, prices, change)]}
+    detail = markets.normalize_polymarket_game_detail(event, markets.LEAGUE_BY_ID["cfb"])
+    tile = detail["categories"][0]["markets"][0]
+    assert tile["sublabel"] == sublabel
+    assert tile["price"] == pytest.approx(float(prices[outcomes.index(sublabel.rsplit(" ", 1)[0])]))
+    assert tile["priceChange24h"] == (pytest.approx(delta) if delta is not None else None)
+
+
+def test_polymarket_overview_follows_24h_ago_favorite_through_an_upset():
+    # BYU went from 25c to 90c, so Georgia fell from 75c to 10c.
+    event = _poly_event(slug="cfb-byu-ga-2027-01-01", title="BYU vs. Georgia")
+    moneyline = _poly_market("moneyline", ["BYU", "Georgia"], ["0.90", "0.10"], 0.65)
+    game = markets.normalize_polymarket_event(event, markets.LEAGUE_BY_ID["cfb"])
+    assert game is not None
+    markets.attach_polymarket_prices([game], {event["slug"]: moneyline})
+    assert game["favorite"]["name"] == "Georgia"
+    assert game["favorite"]["price"] == pytest.approx(0.10)
+    assert game["favorite"]["priceChange24h"] == pytest.approx(-0.65)
+
+
 def _poly_props_event(parent_slug: str = "nfl-bal-cin-2027-01-01") -> dict:
     return {
         "id": "1600001",
@@ -305,6 +356,32 @@ def test_kalshi_normalizes_two_sided_game_and_detects_live_status():
     assert game["favorite"]["name"] == "Cincinnati"
     assert game["favorite"]["price"] == pytest.approx(0.61)
     assert game["favorite"]["priceChange24h"] == pytest.approx(-0.23)
+
+
+@pytest.mark.parametrize("underdog_previous", ["0.2000", "0.0000"])
+def test_kalshi_overview_follows_24h_ago_favorite_through_an_upset(underdog_previous):
+    # Cincinnati fell from 80c to 20c. Kalshi sends 0 when a side has no earlier price,
+    # and Baltimore's current 80c must not then count as its 24h-ago price.
+    event = _kalshi_game_event()
+    cincinnati, baltimore = event["markets"]
+    cincinnati.update(last_price_dollars="0.2000", previous_price_dollars="0.8000")
+    baltimore.update(last_price_dollars="0.8500", previous_price_dollars=underdog_previous)
+    game = markets.normalize_kalshi_event(
+        event, markets.LEAGUE_BY_ID["nfl"], now=datetime(2027, 1, 1, 3, 20, tzinfo=UTC)
+    )
+    assert game is not None
+    assert game["favorite"]["name"] == "Cincinnati"
+    assert game["favorite"]["priceChange24h"] == pytest.approx(-0.60)
+
+
+def test_favorite_uses_current_prices_when_24h_ago_prices_cannot_be_compared():
+    def side(name: str, price: float | None, delta: float | None) -> dict:
+        return {"name": name, "price": price, "priceChange24h": delta}
+
+    three_way = [side("Home", 0.2, -0.5), side("Draw", 0.3, None), side("Away", 0.5, None)]
+    assert markets._pick_24h_ago_favorite(three_way)["name"] == "Away"
+    assert markets._pick_24h_ago_favorite([side("A", 0.4, None), side("B", 0.6, None)])["name"] == "B"
+    assert markets._pick_24h_ago_favorite([side("A", None, None)]) is None
 
 
 def test_kalshi_detects_upcoming_and_ended_states():

@@ -198,7 +198,7 @@ export function DrilldownTooltip({
       <div className="font-sans text-xs font-semibold text-foreground">{m.label}</div>
       <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 border-t border-border pt-1 text-[10px] tabular-nums">
         <span className="text-muted-foreground">Price</span>
-        <span className="text-right text-foreground">{formatCents(m.price)}</span>
+        <span className="text-right text-foreground">{m.sublabel ?? formatCents(m.price)}</span>
         <span className="text-muted-foreground">24h Move</span>
         <span className={`text-right ${deltaToneClass(m.priceChange24h)}`}>
           {formatDeltaPp(m.priceChange24h)}
@@ -245,7 +245,7 @@ export function OverviewTable({
               <th className="px-3 py-2">League</th>
               <th className="px-3 py-2">Matchup</th>
               <th className="px-3 py-2">Status</th>
-              <th className="px-3 py-2">Favorite</th>
+              <th className="px-3 py-2">24h-ago Favorite</th>
               <th className="px-3 py-2 text-right">24h Move</th>
               <th className="px-3 py-2 text-right">24h Vol</th>
               <th className="px-3 py-2 text-right">Total Vol</th>
@@ -330,8 +330,8 @@ export function DrilldownTable({
               <tr key={`${category}:${market.id}`} className="border-t border-border">
                 <td className="px-3 py-2 text-primary">{category}</td>
                 <td className="px-3 py-2 font-sans font-medium text-foreground">{market.label}</td>
-                <td className="px-3 py-2 text-right tabular-nums text-foreground">
-                  {formatCents(market.price)}
+                <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-foreground">
+                  {market.sublabel ?? formatCents(market.price)}
                 </td>
                 <td
                   className={`px-3 py-2 text-right tabular-nums ${deltaToneClass(
