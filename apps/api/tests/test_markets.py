@@ -5,6 +5,7 @@ import json
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 from fastapi import HTTPException
 
@@ -131,8 +132,10 @@ def _kalshi_game_event(
 def test_polymarket_normalizes_favorite_and_flips_delta_for_second_outcome():
     nfl = markets.LEAGUE_BY_ID["nfl"]
     # Outcome 0 (Ravens) moved +0.14; Bengals (outcome 1) is the favorite at 0.695 -> delta -0.14.
-    game = markets.normalize_polymarket_event(_poly_event(), nfl)
+    event = _poly_event()
+    game = markets.normalize_polymarket_event(event, nfl)
     assert game is not None
+    markets.attach_polymarket_prices([game], [{**event["markets"][0], "slug": event["slug"]}])
     assert game["shortLabel"] == "BAL @ CIN"
     assert game["status"] == "live"
     assert game["favorite"]["name"] == "Bengals"
@@ -227,7 +230,6 @@ def test_polymarket_league_events_fold_player_props_inning_events_and_drop_non_g
     assert games[0]["id"] == "nfl-bal-cin-2027-01-01"
     assert games[0]["volume"] == pytest.approx(2_707_525.0 + 29_705.0)
     assert games[0]["volume24h"] == pytest.approx(2_615_888.0 + 28_352.0)
-    assert games[0]["marketsCount"] == len(main_game["markets"]) + len(props_companion["markets"])
 
     # MLB inning-winner sub-events also fold into their parent game instead of showing as games.
     mlb = markets.LEAGUE_BY_ID["mlb"]
@@ -409,6 +411,79 @@ def test_kalshi_treemap_survives_partial_league_failure(monkeypatch):
     assert result["errors"] == ["NBA unavailable"]
 
 
+def _gamma_client(handler) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+
+def _gamma_down(request):
+    raise httpx.ConnectError("polymarket down")
+
+
+def _fetch_nfl_treemap(handler) -> dict:
+    fresh_cache = Cache({"poly_sports": 3600, "treemap_kalshi": 60, "treemap_polymarket": 60})
+    fresh_cache.set("poly_sports", {"nfl": "12185"})
+    with patch.object(markets, "cache", fresh_cache), patch.object(markets, "get_http_client", return_value=_gamma_client(handler)):
+        return asyncio.run(markets.get_markets_treemap(venue="polymarket"))
+
+
+def _gamma_nfl_handler(request):
+    """Gamma with one open and one finished game, as it behaved on 2027-01-02."""
+    events = [
+        {**_poly_event(), "gameId": 1},
+        {**_poly_event(slug="nfl-kc-lac-2027-01-01"), "gameId": None},
+    ]
+    params = request.url.params
+    if request.url.path == "/events":
+        if params.get("include_markets") == "false":
+            events = [{k: v for k, v in e.items() if k != "markets"} for e in events]
+        return httpx.Response(200, json=events)
+    open_slug, closed_slug = (e["slug"] for e in events)
+    slug = closed_slug if params.get("closed") == "true" else open_slug
+    found = [{**events[0]["markets"][0], "slug": slug}] if slug in params.get_list("slug") else []
+    return httpx.Response(200, json=found)
+
+
+def test_polymarket_treemap_prices_open_and_finished_games_without_nested_markets():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return _gamma_nfl_handler(request)
+
+    result = _fetch_nfl_treemap(handler)
+
+    assert [r.url.params["include_markets"] for r in requests if r.url.path == "/events"] == ["false"]
+    games = result["leagues"][0]["games"]
+    assert {g["id"] for g in games} == {"nfl-bal-cin-2027-01-01", "nfl-kc-lac-2027-01-01"}
+    assert all(g["favorite"]["name"] == "Bengals" for g in games)
+
+
+def test_polymarket_treemap_refuses_an_oversized_response(monkeypatch):
+    # Gamma ignoring include_markets=false must fail the request, not exhaust memory.
+    monkeypatch.setattr(markets, "POLYMARKET_MAX_RESPONSE_BYTES", 1000)
+    read = 0
+
+    async def body():
+        nonlocal read
+        for _ in range(100):
+            read += 500
+            yield b" " * 500
+
+    with pytest.raises(HTTPException) as exc_info:
+        _fetch_nfl_treemap(lambda request: httpx.Response(200, content=body()))
+    assert exc_info.value.status_code == 502
+    assert read <= 2000
+
+
+def test_polymarket_treemap_keeps_tiles_when_prices_fail():
+    def handler(request):
+        return httpx.Response(500) if request.url.path == "/markets" else _gamma_nfl_handler(request)
+
+    games = _fetch_nfl_treemap(handler)["leagues"][0]["games"]
+    assert len(games) == 2
+    assert all(g["favorite"] is None and g["outcomes"] == [] for g in games)
+
+
 def test_total_outage_serves_stale_cache_instead_of_overwriting():
     fresh_cache = Cache({"poly_sports": 3600, "treemap_kalshi": 60, "treemap_polymarket": 60})
     stale_good = {
@@ -422,8 +497,7 @@ def test_total_outage_serves_stale_cache_instead_of_overwriting():
     fresh_cache.set("poly_sports", {"nfl": "12185", "nba": "10345"})
     fresh_cache.set("treemap_polymarket", stale_good, ttl=0)
 
-    client = MagicMock()
-    client.get = AsyncMock(side_effect=RuntimeError("polymarket down"))
+    client = _gamma_client(_gamma_down)
 
     with patch.object(markets, "cache", fresh_cache), patch.object(markets, "get_http_client", return_value=client):
         result = asyncio.run(markets.get_markets_treemap(venue="polymarket"))
@@ -439,20 +513,20 @@ def test_outage_with_empty_offseason_leagues_keeps_stale_cache():
     fresh_cache.set("treemap_polymarket", {"venue": "polymarket", "leagues": stale_leagues, "errors": []})
     fresh_cache.invalidate("treemap_polymarket")
 
-    async def fake_get(url, params=None, timeout=None):
-        if params["series_id"] == "12185":
-            raise RuntimeError("polymarket down")
-        resp = MagicMock()
-        resp.json = MagicMock(return_value=[])
-        return resp
+    requested = []
 
-    client = MagicMock()
-    client.get = AsyncMock(side_effect=fake_get)
+    def handler(request):
+        requested.append(request.url.params["series_id"])
+        if requested[-1] == "12185":
+            raise httpx.ConnectError("polymarket down")
+        return httpx.Response(200, json=[])
+
+    client = _gamma_client(handler)
 
     with patch.object(markets, "cache", fresh_cache), patch.object(markets, "get_http_client", return_value=client):
         result = asyncio.run(markets.get_markets_treemap(venue="polymarket"))
 
-    assert client.get.await_count == 2
+    assert sorted(requested) == ["12185", "3"]
     assert result["leagues"] == stale_leagues
     assert fresh_cache.get_stale("treemap_polymarket")["leagues"] == stale_leagues
 
@@ -461,8 +535,7 @@ def test_total_outage_without_stale_cache_returns_502():
     fresh_cache = Cache({"poly_sports": 3600, "treemap_kalshi": 60, "treemap_polymarket": 60})
     fresh_cache.set("poly_sports", {"nfl": "12185"})
 
-    client = MagicMock()
-    client.get = AsyncMock(side_effect=RuntimeError("polymarket down"))
+    client = _gamma_client(_gamma_down)
 
     with patch.object(markets, "cache", fresh_cache), patch.object(markets, "get_http_client", return_value=client):
         with pytest.raises(HTTPException) as exc_info:
