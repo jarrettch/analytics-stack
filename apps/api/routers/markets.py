@@ -42,6 +42,8 @@ KALSHI_LIVE_GRACE = timedelta(hours=1, minutes=30)
 LEAGUE_GAME_LIMIT = 40
 # Polymarket includes companion sub-events (props, inning winners) in the same series.
 POLYMARKET_EVENT_FETCH_LIMIT = 80
+# Far above a normal overview response (under 0.5 MB). See _get_polymarket_json.
+POLYMARKET_MAX_RESPONSE_BYTES = 5_000_000
 # Kalshi's /events endpoint is not sorted by volume; pull the max 200-event page before sorting.
 KALSHI_EVENT_FETCH_LIMIT = 200
 # Minimum volume/OI required to appear as a treemap tile.
@@ -197,15 +199,16 @@ _POLY_CATEGORY_MAP: dict[str, tuple[str, str]] = {
 #   nfl-bal-cin-2027-01-01-player-props
 #   mlb-lad-nyy-2026-06-10-1st-inning-winner
 _POLY_COMPANION_SLUG = re.compile(r"^([a-z]+-[a-z0-9]+-[a-z0-9]+-\d{4}-\d{2}-\d{2})-(.+)$")
-_POLY_CORE_GAME_TYPES = {"moneyline", "spreads", "totals"}
+# Slugs look like "nfl-bal-cin-2027-01-01" or "nba-mia-okc-2026-12-31".
+_POLY_GAME_SLUG = re.compile(r"^[a-z]+-([a-z0-9]+)-([a-z0-9]+)-\d{4}-\d{2}-\d{2}$")
 
 _PERIOD_PREFIXES = ("q1_", "q2_", "q3_", "q4_", "first_half_", "second_half_")
 
 cache = Cache({
     "poly_sports": 3600,
-    "treemap_kalshi": 60,
-    "treemap_polymarket": 60,
 })
+# Viewers poll together, so they must share one refresh: each one holds megabytes of JSON.
+treemap_cache = UpstreamCache(ttl=60)
 game_detail_cache = UpstreamCache(ttl=30, retention=1800)
 
 
@@ -289,19 +292,13 @@ def _poly_is_game_event(event: dict) -> bool:
     slug = str(event.get("slug") or "")
     if _poly_companion_parent_slug(slug):
         return False
-    if event.get("gameId") is not None:
-        return True
-    # Fallback for leagues where Gamma omits gameId on real matchups, while still
-    # dropping non-game futures/polls (e.g. CFB AP Poll events with no sportsMarketType).
-    return any(
-        (m.get("sportsMarketType") or "").strip().lower() in _POLY_CORE_GAME_TYPES
-        for m in (event.get("markets") or [])
-    )
+    # The slug covers real matchups where Gamma omits gameId, while still dropping
+    # non-game futures/polls (e.g. CFB AP Poll events).
+    return event.get("gameId") is not None or bool(_POLY_GAME_SLUG.match(slug))
 
 
 def _poly_short_label(slug: str, title: str) -> str:
-    # Slugs look like "nfl-bal-cin-2027-01-01" or "nba-mia-okc-2026-12-31".
-    match = re.match(r"^[a-z]+-([a-z0-9]+)-([a-z0-9]+)-\d{4}-\d{2}-\d{2}$", slug or "")
+    match = _POLY_GAME_SLUG.match(slug or "")
     if match:
         away, home = match.group(1).upper(), match.group(2).upper()
         if len(away) <= 5 and len(home) <= 5:
@@ -366,6 +363,7 @@ def _poly_extract_outcomes(market: dict | None) -> tuple[list[dict], dict | None
 
 
 def normalize_polymarket_event(event: dict, league: LeagueConfig) -> dict | None:
+    """One treemap tile, without prices: see attach_polymarket_prices."""
     volume = _to_float(event.get("volume"))
     volume24h = _to_float(event.get("volume24hr"))
     open_interest = _to_float(event.get("openInterest"))
@@ -373,13 +371,6 @@ def normalize_polymarket_event(event: dict, league: LeagueConfig) -> dict | None
 
     if max(volume, volume24h, open_interest) < MIN_TILE_VALUE:
         return None
-
-    markets = event.get("markets") or []
-    moneyline = next(
-        (m for m in markets if (m.get("sportsMarketType") or "").lower() == "moneyline"),
-        markets[0] if markets else None,
-    )
-    outcomes, favorite = _poly_extract_outcomes(moneyline)
 
     slug = str(event.get("slug") or event.get("id") or "")
     title = str(event.get("title") or slug)
@@ -397,9 +388,8 @@ def normalize_polymarket_event(event: dict, league: LeagueConfig) -> dict | None
         "volume24h": _round2(volume24h),
         "openInterest": _round2(open_interest),
         "liquidity": _round2(liquidity) if liquidity is not None else None,
-        "marketsCount": len(markets),
-        "favorite": favorite,
-        "outcomes": outcomes,
+        "favorite": None,
+        "outcomes": [],
         "url": f"https://polymarket.com/event/{slug}" if slug else None,
     }
 
@@ -431,7 +421,6 @@ def normalize_polymarket_league_events(events: list[dict], league: LeagueConfig)
             }
             normalized = normalize_polymarket_event(merged, league)
             if normalized:
-                normalized["marketsCount"] += sum(len(e.get("markets") or []) for e in extras)
                 extra_liq = sum(_to_float(e.get("liquidity")) for e in extras)
                 if normalized["liquidity"] is not None and extra_liq > 0:
                     normalized["liquidity"] = _round2(normalized["liquidity"] + extra_liq)
@@ -443,6 +432,12 @@ def normalize_polymarket_league_events(events: list[dict], league: LeagueConfig)
 
     games.sort(key=lambda g: -(g["volume24h"] or g["volume"]))
     return games[:LEAGUE_GAME_LIMIT]
+
+
+def attach_polymarket_prices(games: list[dict], moneylines: dict[str, dict]) -> None:
+    """Add prices to tiles from moneyline markets keyed by slug, which is also the event's slug."""
+    for game in games:
+        game["outcomes"], game["favorite"] = _poly_extract_outcomes(moneylines.get(game["id"]))
 
 
 def normalize_polymarket_game_detail(
@@ -649,7 +644,6 @@ def normalize_kalshi_event(event: dict, league: LeagueConfig, *, now: datetime) 
         "volume24h": _round2(total_vol24),
         "openInterest": _round2(total_oi),
         "liquidity": None,
-        "marketsCount": len(markets),
         "favorite": favorite,
         "outcomes": outcomes,
         "url": f"https://kalshi.com/markets/{series_lower}/{event_ticker.lower()}" if event_ticker else None,
@@ -756,21 +750,58 @@ async def _polymarket_series_map() -> dict[str, str]:
         raise
 
 
+async def _get_polymarket_json(path: str, params: list[tuple[str, str]]) -> list[dict]:
+    """GET a Gamma list, giving up rather than reading an oversized response.
+
+    Events with their markets run to 64 MB for the NFL alone, which pushed the API
+    past Render's 512 MB limit (2027-01-02). `include_markets=false` avoids that but
+    isn't in Gamma's docs, so don't rely on it being honored.
+    """
+    async with get_http_client().stream("GET", f"{POLYMARKET_GAMMA_BASE}{path}", params=params, timeout=15.0) as resp:
+        resp.raise_for_status()
+        body = bytearray()
+        async for chunk in resp.aiter_bytes():
+            body += chunk
+            if len(body) > POLYMARKET_MAX_RESPONSE_BYTES:
+                raise RuntimeError(f"Polymarket {path} response exceeded {POLYMARKET_MAX_RESPONSE_BYTES} bytes")
+    return json.loads(body)
+
+
+async def _fetch_polymarket_moneylines(league: LeagueConfig, slugs: list[str]) -> dict[str, dict]:
+    """Moneyline markets by slug, leaving out any that can't be fetched.
+
+    Gamma lists open markets unless asked for closed ones.
+    """
+    found: dict[str, dict] = {}
+    for closed in ("false", "true"):
+        missing = sorted(set(slugs) - found.keys())
+        if not missing:
+            break
+        try:
+            page = await _get_polymarket_json("/markets", [
+                ("closed", closed), ("limit", str(len(missing))), *(("slug", slug) for slug in missing),
+            ])
+        except Exception:
+            # Tile sizes don't need prices, so keep what we have.
+            logger.warning("Polymarket moneyline fetch failed for %s (closed=%s)", league.id, closed, exc_info=True)
+            continue
+        found.update({market["slug"]: market for market in page if market.get("slug")})
+    return found
+
+
 async def _fetch_polymarket_league(league: LeagueConfig, series_id: str) -> list[dict]:
-    resp = await get_http_client().get(
-        f"{POLYMARKET_GAMMA_BASE}/events",
-        params={
-            "active": "true",
-            "closed": "false",
-            "series_id": series_id,
-            "order": "volume24hr",
-            "ascending": "false",
-            "limit": POLYMARKET_EVENT_FETCH_LIMIT,
-        },
-        timeout=15.0,
-    )
-    resp.raise_for_status()
-    return normalize_polymarket_league_events(resp.json(), league)
+    events = await _get_polymarket_json("/events", [
+        ("active", "true"),
+        ("closed", "false"),
+        ("series_id", series_id),
+        ("order", "volume24hr"),
+        ("ascending", "false"),
+        ("limit", str(POLYMARKET_EVENT_FETCH_LIMIT)),
+        ("include_markets", "false"),
+    ])
+    games = normalize_polymarket_league_events(events, league)
+    attach_polymarket_prices(games, await _fetch_polymarket_moneylines(league, [game["id"] for game in games]))
+    return games
 
 
 def _assemble_venue_treemap(
@@ -882,20 +913,14 @@ async def get_markets_treemap(
     if venue == "kalshi" and not kalshi_enabled():
         raise HTTPException(status_code=403, detail="Kalshi market feed is disabled")
 
-    cache_key = f"treemap_{venue}"
-    cached = cache.get(cache_key)
-    if cached:
-        return {**cached, "availableVenues": available_venues()}
     try:
-        data = await (_fetch_kalshi_treemap() if venue == "kalshi" else _fetch_polymarket_treemap())
-        cache.set(cache_key, data)
-        return data
+        data = await treemap_cache.fetch(
+            venue, _fetch_kalshi_treemap if venue == "kalshi" else _fetch_polymarket_treemap
+        )
     except Exception as exc:
         logger.error("Markets treemap fetch failed for %s: %s", venue, exc, exc_info=True)
-        stale = cache.get_stale(cache_key)
-        if stale:
-            return {**stale, "availableVenues": available_venues()}
         raise HTTPException(status_code=502, detail=f"{venue} market feed unavailable") from exc
+    return {**data, "availableVenues": available_venues()}
 
 
 @router.get("/game/{venue}/{league_id}/{game_id}")
