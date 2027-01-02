@@ -356,7 +356,7 @@ def test_json_is_in_dollars(tmp_path):
     hands.write(c.hands()[:1], "2026-12-14 23-49-01.mp4", tmp_path / "h.jsonl")
     d = json.loads((tmp_path / "h.jsonl").read_text())
     assert (d["session_id"], d["table_name"], d["result"]["hero_net"], d["rake"]) == ("2026-12-14 23-49-01", "PLO1", -0.37, 0.03)
-    assert d["flags"] == {"incomplete": False, "covered": False, "low_confidence": False, "problems": []}
+    assert d["flags"] == {"incomplete": False, "covered": False, "cards_resolved": [], "low_confidence": False, "problems": []}
 
 
 # -- from the Milestone 6 review --
@@ -666,3 +666,39 @@ def test_rabbit_hunt_cards_are_not_the_board():
     c.deal(36)
     h = c.hands()[0]
     assert (h.board, h.rabbit, h.problems) == (["Ts", "5d", "3c"], ["9h", "2c"], [])
+
+
+def _showdown(c, seat2, seat2_more=None):
+    """Seat 2 bets the flop, hero calls, the turn and river check through, seat 2 shows."""
+    _simple(c)
+    c.chips(28, 0, 0.80, "CALL")
+    c.board(30, "9h")
+    c.board(32, "Td")
+    c.put(34, "seat2.shown", seat2)
+    if seat2_more:
+        c.put(35, "seat2.shown", seat2_more)
+    c.pay(38, 2, 3.27)
+    c.put(39, "seat2.shown", "none")
+    c.deal(42)
+    return c.hands()[0]
+
+
+def test_a_card_read_twice_goes_to_the_slot_that_read_it_longer():
+    """2026-12-12 18-06-26 at 315 s: a dimmed 10s read as the 10d, first read right."""
+    h = _showdown(Cache([10, 20, 30, 40]), "Ah Kh Qd Tc 4s", "Ah Kh Qd Td 4s")
+    assert h.board[-1] == "Td" and h.shown[2] == ["Ah", "Kh", "Qd", "Tc", "4s"]
+    assert "the same card twice" not in h.problems
+    assert h.resolved == ["seat 2 card 4: Td -> Tc (Td kept by board card 5)"]
+
+
+def test_a_card_read_twice_whose_other_read_is_taken_is_left_unread():
+    """Seat 2's fourth card reads Td, and briefly 9h, which is on the board."""
+    h = _showdown(Cache([10, 20, 30, 40]), "Ah Kh Qd 9h 4s", "Ah Kh Qd Td 4s")
+    assert h.board[-2:] == ["9h", "Td"] and h.shown[2][3] is None
+    assert "the same card twice" not in h.problems and len(h.resolved) == 1
+
+
+def test_a_card_read_twice_equally_stays_flagged():
+    h = _showdown(Cache([10, 20, 30, 40]), "Ah Kh Qd Td 4s")
+    assert h.board[-1] == "Td" and h.shown[2][3] == "Td"
+    assert "the same card twice" in h.problems and not h.resolved
