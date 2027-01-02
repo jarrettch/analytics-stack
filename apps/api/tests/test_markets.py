@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -135,7 +136,7 @@ def test_polymarket_normalizes_favorite_and_flips_delta_for_second_outcome():
     event = _poly_event()
     game = markets.normalize_polymarket_event(event, nfl)
     assert game is not None
-    markets.attach_polymarket_prices([game], [{**event["markets"][0], "slug": event["slug"]}])
+    markets.attach_polymarket_prices([game], {event["slug"]: event["markets"][0]})
     assert game["shortLabel"] == "BAL @ CIN"
     assert game["status"] == "live"
     assert game["favorite"]["name"] == "Bengals"
@@ -381,7 +382,6 @@ def test_kalshi_is_gated_off_by_default(monkeypatch):
 
 def test_kalshi_treemap_survives_partial_league_failure(monkeypatch):
     monkeypatch.setenv("ENABLE_KALSHI_MARKETS", "true")
-    fresh_cache = Cache({"poly_sports": 3600, "treemap_kalshi": 60, "treemap_polymarket": 60})
 
     async def fake_get(url, params=None, timeout=None):
         series = (params or {}).get("series_ticker")
@@ -399,7 +399,7 @@ def test_kalshi_treemap_survives_partial_league_failure(monkeypatch):
     client = MagicMock()
     client.get = AsyncMock(side_effect=fake_get)
 
-    with patch.object(markets, "cache", fresh_cache), patch.object(markets, "get_http_client", return_value=client):
+    with patch.object(markets, "treemap_cache", UpstreamCache(ttl=60)), patch.object(markets, "get_http_client", return_value=client):
         result = asyncio.run(markets.get_markets_treemap(venue="kalshi"))
 
     assert result["venue"] == "kalshi"
@@ -419,11 +419,27 @@ def _gamma_down(request):
     raise httpx.ConnectError("polymarket down")
 
 
-def _fetch_nfl_treemap(handler) -> dict:
-    fresh_cache = Cache({"poly_sports": 3600, "treemap_kalshi": 60, "treemap_polymarket": 60})
-    fresh_cache.set("poly_sports", {"nfl": "12185"})
-    with patch.object(markets, "cache", fresh_cache), patch.object(markets, "get_http_client", return_value=_gamma_client(handler)):
-        return asyncio.run(markets.get_markets_treemap(venue="polymarket"))
+def _fetch_treemaps(handler, *, series=None, stale=None, viewers=1) -> list[dict]:
+    """The Polymarket treemap as `viewers` simultaneous requests get it."""
+    sports = Cache({"poly_sports": 3600})
+    sports.set("poly_sports", series or {"nfl": "12185"})
+    treemaps = UpstreamCache(ttl=0)
+    if stale:
+        treemaps._entries["polymarket"] = (time.monotonic(), stale)
+
+    async def fetch():
+        return await asyncio.gather(*(markets.get_markets_treemap(venue="polymarket") for _ in range(viewers)))
+
+    with (
+        patch.object(markets, "cache", sports),
+        patch.object(markets, "treemap_cache", treemaps),
+        patch.object(markets, "get_http_client", return_value=_gamma_client(handler)),
+    ):
+        return asyncio.run(fetch())
+
+
+def _fetch_treemap(handler, **kwargs) -> dict:
+    return _fetch_treemaps(handler, **kwargs)[0]
 
 
 def _gamma_nfl_handler(request):
@@ -450,12 +466,40 @@ def test_polymarket_treemap_prices_open_and_finished_games_without_nested_market
         requests.append(request)
         return _gamma_nfl_handler(request)
 
-    result = _fetch_nfl_treemap(handler)
+    result = _fetch_treemap(handler)
 
     assert [r.url.params["include_markets"] for r in requests if r.url.path == "/events"] == ["false"]
     games = result["leagues"][0]["games"]
     assert {g["id"] for g in games} == {"nfl-bal-cin-2027-01-01", "nfl-kc-lac-2027-01-01"}
     assert all(g["favorite"]["name"] == "Bengals" for g in games)
+    # Only the game missing from the open markets is looked up among closed ones.
+    lookups = {r.url.params["closed"]: r.url.params.get_list("slug") for r in requests if r.url.path == "/markets"}
+    assert lookups == {
+        "false": ["nfl-bal-cin-2027-01-01", "nfl-kc-lac-2027-01-01"],
+        "true": ["nfl-kc-lac-2027-01-01"],
+    }
+
+
+def test_polymarket_treemap_keeps_open_prices_when_the_closed_lookup_fails():
+    def handler(request):
+        failing = request.url.params.get("closed") == "true"
+        return httpx.Response(500) if failing else _gamma_nfl_handler(request)
+
+    games = {g["id"]: g for g in _fetch_treemap(handler)["leagues"][0]["games"]}
+    assert games["nfl-bal-cin-2027-01-01"]["favorite"]["name"] == "Bengals"
+    assert games["nfl-kc-lac-2027-01-01"]["favorite"] is None
+
+
+def test_simultaneous_treemap_requests_share_one_refresh():
+    paths = []
+
+    def handler(request):
+        paths.append(request.url.path)
+        return _gamma_nfl_handler(request)
+
+    results = _fetch_treemaps(handler, viewers=5)
+    assert len(results) == 5
+    assert paths.count("/events") == 1
 
 
 def test_polymarket_treemap_refuses_an_oversized_response(monkeypatch):
@@ -470,7 +514,7 @@ def test_polymarket_treemap_refuses_an_oversized_response(monkeypatch):
             yield b" " * 500
 
     with pytest.raises(HTTPException) as exc_info:
-        _fetch_nfl_treemap(lambda request: httpx.Response(200, content=body()))
+        _fetch_treemap(lambda request: httpx.Response(200, content=body()))
     assert exc_info.value.status_code == 502
     assert read <= 2000
 
@@ -479,40 +523,26 @@ def test_polymarket_treemap_keeps_tiles_when_prices_fail():
     def handler(request):
         return httpx.Response(500) if request.url.path == "/markets" else _gamma_nfl_handler(request)
 
-    games = _fetch_nfl_treemap(handler)["leagues"][0]["games"]
+    games = _fetch_treemap(handler)["leagues"][0]["games"]
     assert len(games) == 2
     assert all(g["favorite"] is None and g["outcomes"] == [] for g in games)
 
 
-def test_total_outage_serves_stale_cache_instead_of_overwriting():
-    fresh_cache = Cache({"poly_sports": 3600, "treemap_kalshi": 60, "treemap_polymarket": 60})
-    stale_good = {
-        "venue": "polymarket",
-        "availableVenues": ["polymarket"],
-        "unit": "usd",
-        "updatedAt": "2027-01-01T00:00:00+00:00",
-        "leagues": [{"id": "nfl", "label": "NFL", "games": [{"id": "nfl-bal-cin-2027-01-01"}]}],
-        "errors": [],
-    }
-    fresh_cache.set("poly_sports", {"nfl": "12185", "nba": "10345"})
-    fresh_cache.set("treemap_polymarket", stale_good, ttl=0)
-
-    client = _gamma_client(_gamma_down)
-
-    with patch.object(markets, "cache", fresh_cache), patch.object(markets, "get_http_client", return_value=client):
-        result = asyncio.run(markets.get_markets_treemap(venue="polymarket"))
-
-    assert result["leagues"] == stale_good["leagues"]
-    assert fresh_cache.get_stale("treemap_polymarket")["leagues"] == stale_good["leagues"]
+_STALE_TREEMAP = {
+    "venue": "polymarket",
+    "unit": "usd",
+    "updatedAt": "2027-01-01T00:00:00+00:00",
+    "leagues": [{"id": "nfl", "label": "NFL", "games": [{"id": "nfl-bal-cin-2027-01-01"}]}],
+    "errors": [],
+}
 
 
-def test_outage_with_empty_offseason_leagues_keeps_stale_cache():
-    fresh_cache = Cache({"poly_sports": 3600, "treemap_kalshi": 60, "treemap_polymarket": 60})
-    stale_leagues = [{"id": "nfl", "label": "NFL", "games": [{"id": "nfl-bal-cin-2027-01-01"}]}]
-    fresh_cache.set("poly_sports", {"nfl": "12185", "mlb": "3"})
-    fresh_cache.set("treemap_polymarket", {"venue": "polymarket", "leagues": stale_leagues, "errors": []})
-    fresh_cache.invalidate("treemap_polymarket")
+def test_total_outage_serves_stale_cache():
+    result = _fetch_treemap(_gamma_down, series={"nfl": "12185", "nba": "10345"}, stale=_STALE_TREEMAP)
+    assert result == {**_STALE_TREEMAP, "availableVenues": ["polymarket"]}
 
+
+def test_outage_with_empty_offseason_leagues_serves_stale_cache():
     requested = []
 
     def handler(request):
@@ -521,25 +551,14 @@ def test_outage_with_empty_offseason_leagues_keeps_stale_cache():
             raise httpx.ConnectError("polymarket down")
         return httpx.Response(200, json=[])
 
-    client = _gamma_client(handler)
-
-    with patch.object(markets, "cache", fresh_cache), patch.object(markets, "get_http_client", return_value=client):
-        result = asyncio.run(markets.get_markets_treemap(venue="polymarket"))
-
+    result = _fetch_treemap(handler, series={"nfl": "12185", "mlb": "3"}, stale=_STALE_TREEMAP)
     assert sorted(requested) == ["12185", "3"]
-    assert result["leagues"] == stale_leagues
-    assert fresh_cache.get_stale("treemap_polymarket")["leagues"] == stale_leagues
+    assert result["leagues"] == _STALE_TREEMAP["leagues"]
 
 
 def test_total_outage_without_stale_cache_returns_502():
-    fresh_cache = Cache({"poly_sports": 3600, "treemap_kalshi": 60, "treemap_polymarket": 60})
-    fresh_cache.set("poly_sports", {"nfl": "12185"})
-
-    client = _gamma_client(_gamma_down)
-
-    with patch.object(markets, "cache", fresh_cache), patch.object(markets, "get_http_client", return_value=client):
-        with pytest.raises(HTTPException) as exc_info:
-            asyncio.run(markets.get_markets_treemap(venue="polymarket"))
+    with pytest.raises(HTTPException) as exc_info:
+        _fetch_treemap(_gamma_down)
     assert exc_info.value.status_code == 502
 
 

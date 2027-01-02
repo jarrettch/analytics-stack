@@ -206,9 +206,9 @@ _PERIOD_PREFIXES = ("q1_", "q2_", "q3_", "q4_", "first_half_", "second_half_")
 
 cache = Cache({
     "poly_sports": 3600,
-    "treemap_kalshi": 60,
-    "treemap_polymarket": 60,
 })
+# Viewers poll together, so they must share one refresh: each one holds megabytes of JSON.
+treemap_cache = UpstreamCache(ttl=60)
 game_detail_cache = UpstreamCache(ttl=30, retention=1800)
 
 
@@ -418,11 +418,10 @@ def normalize_polymarket_league_events(events: list[dict], league: LeagueConfig)
     return games[:LEAGUE_GAME_LIMIT]
 
 
-def attach_polymarket_prices(games: list[dict], moneylines: list[dict]) -> None:
-    """Add moneyline prices to tiles. A game's moneyline market shares its event's slug."""
-    by_slug = {str(market.get("slug") or ""): market for market in moneylines}
+def attach_polymarket_prices(games: list[dict], moneylines: dict[str, dict]) -> None:
+    """Add prices to tiles from moneyline markets keyed by slug, which is also the event's slug."""
     for game in games:
-        game["outcomes"], game["favorite"] = _poly_extract_outcomes(by_slug.get(game["id"]))
+        game["outcomes"], game["favorite"] = _poly_extract_outcomes(moneylines.get(game["id"]))
 
 
 def normalize_polymarket_game_detail(
@@ -744,15 +743,25 @@ async def _get_polymarket_json(path: str, params: list[tuple[str, str]]) -> list
     return json.loads(body)
 
 
-async def _fetch_polymarket_moneylines(slugs: list[str]) -> list[dict]:
-    """Moneyline markets by slug. Gamma lists open markets unless asked for closed ones."""
-    found: list[dict] = []
+async def _fetch_polymarket_moneylines(slugs: list[str]) -> dict[str, dict]:
+    """Moneyline markets by slug, leaving out any that can't be fetched.
+
+    Gamma lists open markets unless asked for closed ones.
+    """
+    found: dict[str, dict] = {}
     for closed in ("false", "true"):
-        missing = sorted(set(slugs) - {market["slug"] for market in found})
-        if missing:
-            found += await _get_polymarket_json("/markets", [
+        missing = sorted(set(slugs) - found.keys())
+        if not missing:
+            break
+        try:
+            page = await _get_polymarket_json("/markets", [
                 ("closed", closed), ("limit", str(len(missing))), *(("slug", slug) for slug in missing),
             ])
+        except Exception:
+            # Tile sizes don't need prices, so keep what we have.
+            logger.warning("Polymarket moneyline fetch failed (closed=%s)", closed, exc_info=True)
+            continue
+        found.update({market["slug"]: market for market in page if market.get("slug")})
     return found
 
 
@@ -767,11 +776,7 @@ async def _fetch_polymarket_league(league: LeagueConfig, series_id: str) -> list
         ("include_markets", "false"),
     ])
     games = normalize_polymarket_league_events(events, league)
-    try:
-        attach_polymarket_prices(games, await _fetch_polymarket_moneylines([game["id"] for game in games]))
-    except Exception:
-        # Tile sizes don't need prices, so show the league without them.
-        logger.warning("Polymarket moneyline fetch failed for %s", league.id, exc_info=True)
+    attach_polymarket_prices(games, await _fetch_polymarket_moneylines([game["id"] for game in games]))
     return games
 
 
@@ -884,20 +889,14 @@ async def get_markets_treemap(
     if venue == "kalshi" and not kalshi_enabled():
         raise HTTPException(status_code=403, detail="Kalshi market feed is disabled")
 
-    cache_key = f"treemap_{venue}"
-    cached = cache.get(cache_key)
-    if cached:
-        return {**cached, "availableVenues": available_venues()}
     try:
-        data = await (_fetch_kalshi_treemap() if venue == "kalshi" else _fetch_polymarket_treemap())
-        cache.set(cache_key, data)
-        return data
+        data = await treemap_cache.fetch(
+            venue, _fetch_kalshi_treemap if venue == "kalshi" else _fetch_polymarket_treemap
+        )
     except Exception as exc:
         logger.error("Markets treemap fetch failed for %s: %s", venue, exc, exc_info=True)
-        stale = cache.get_stale(cache_key)
-        if stale:
-            return {**stale, "availableVenues": available_venues()}
         raise HTTPException(status_code=502, detail=f"{venue} market feed unavailable") from exc
+    return {**data, "availableVenues": available_venues()}
 
 
 @router.get("/game/{venue}/{league_id}/{game_id}")
