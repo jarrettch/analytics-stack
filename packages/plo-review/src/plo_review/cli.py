@@ -169,7 +169,7 @@ def _reads(args: argparse.Namespace) -> int:
 
 
 def _hands(args: argparse.Namespace) -> int:
-    from . import equity, hands, reads
+    from . import corrections, equity, hands, reads
 
     cache = Path(args.cache).expanduser()
     if not cache.exists():
@@ -180,11 +180,20 @@ def _hands(args: argparse.Namespace) -> int:
     path = Path(args.out).expanduser() if args.out else reads.cache_dir().parent / "hands" / cache.name
     binary = None if args.no_equity else equity.find_engine()
     ranking = equity.find_ranking()
-    annotate = None
-    if binary:
-        run = equity.engine(binary, reads.cache_dir() / "equity.jsonl", ranking)
-        annotate = lambda rows: equity.annotate(rows, run, ranking and equity.ranking_name(ranking))
+    overlay = corrections.load(corrections.path_for(reads.cache_dir().parent, cache.stem))
+    orphans: list[str] = []
+    run = equity.engine(binary, reads.cache_dir() / "equity.jsonl", ranking) if binary else None
+
+    def annotate(rows: list[dict]) -> None:
+        orphans.extend(corrections.apply(rows, overlay))
+        if run:
+            equity.annotate(rows, run, ranking and equity.ranking_name(ranking))
+
     rows = hands.write(found, video, path, annotate)
+    if overlay:
+        print(f"corrections: {len(overlay) - len(orphans)} of {len(overlay)} applied")
+    for k in orphans:
+        print(f"  correction {k} matches no hand (kept in the corrections file)")
     for h in found:
         if args.all or h.problems:
             print(hands.summary(h))

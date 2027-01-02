@@ -70,7 +70,23 @@ export type Hand = {
     problems: string[];
   };
   equity?: Equity;
+  /** Present when the corrections overlay has an entry for this hand. */
+  review?: { key: string; corrected: string[]; note?: string; checked?: boolean; cleared?: string[] };
 };
+
+/** One hand's entry in the corrections overlay (see plo_review/corrections.py). */
+export type CorrectionEntry = {
+  hero?: (string | null)[];
+  board?: (string | null)[];
+  showdown?: Record<string, (string | null)[] | null>;
+  actions?: Record<string, { to_amount: number }>;
+  won?: Record<string, number>;
+  checked?: boolean;
+  note?: string;
+};
+
+/** The overlay key for a hand, as plo_review.corrections.key makes it. */
+export const handKey = (h: { table_name: string; start_ts: number }) => `${h.table_name}@${h.start_ts.toFixed(2)}`;
 
 export type SessionSummary = {
   id: string;

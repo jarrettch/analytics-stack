@@ -18,7 +18,7 @@ import { readFile, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 
-import type { Hand, SessionSummary } from "./types";
+import type { CorrectionEntry, Hand, SessionSummary } from "./types";
 
 const expand = (p: string) => (p.startsWith("~/") ? path.join(homedir(), p.slice(2)) : p);
 
@@ -84,6 +84,18 @@ export async function listSessions(): Promise<SessionSummary[]> {
     if (hands) out.push(summarize(id, hands));
   }
   return out;
+}
+
+export function correctionsFile(id: string): string | null {
+  const dir = reviewDir();
+  return dir && isSessionId(id) ? path.join(dir, "corrections", `${id}.json`) : null;
+}
+
+/** The session's corrections and notes, by hand key (`TABLE@START`). */
+export async function loadCorrections(id: string): Promise<Record<string, CorrectionEntry>> {
+  const file = correctionsFile(id);
+  if (!file || !existsSync(file)) return {};
+  return ((JSON.parse(await readFile(file, "utf8")) as { hands?: Record<string, CorrectionEntry> }).hands ?? {});
 }
 
 /** The recording a session was read from, by the file name its hands name. */

@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
-import { findVideo, isSessionId, loadHands, reviewDir, summarize } from "../data";
+import { findVideo, isSessionId, loadCorrections, loadHands, reviewDir, summarize } from "../data";
 import { money, signedClass } from "../format";
 import { ReviewSession } from "./ReviewSession";
 
@@ -17,6 +17,7 @@ export default async function SessionPage({ params }: { params: Promise<{ sessio
   if (!hands) notFound();
   const s = summarize(id, hands);
   const video = await findVideo(id);
+  const corrections = await loadCorrections(id);
   return (
     <main className="mx-auto max-w-6xl px-4 py-8">
       <Link href="/poker/review" className="font-mono text-[11px] text-muted-foreground hover:text-foreground">
@@ -33,7 +34,7 @@ export default async function SessionPage({ params }: { params: Promise<{ sessio
         </span>
       </header>
       <div className="mt-6">
-        <ReviewSession id={id} hands={hands} hasVideo={video !== null} />
+        <ReviewSession id={id} hands={hands} hasVideo={video !== null} corrections={corrections} />
       </div>
     </main>
   );

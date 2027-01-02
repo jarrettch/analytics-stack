@@ -1,7 +1,10 @@
 "use client";
 
+import { useState } from "react";
+
 import { SUIT_CLASS, clock, money, pct, signedClass } from "../format";
-import { BOARD_AT, STREETS, type Hand, type Street } from "../types";
+import { BOARD_AT, STREETS, type CorrectionEntry, type Hand, type Street } from "../types";
+import { CorrectionForm } from "./CorrectionForm";
 
 const SUITS: Record<string, string> = { c: "♣", d: "♦", h: "♥", s: "♠" };
 
@@ -80,7 +83,18 @@ function EquityRow({ hand, street }: { hand: Hand; street: Street }) {
   );
 }
 
-export function HandView({ hand, onSeek }: { hand: Hand; onSeek: (t: number) => void }) {
+export function HandView({
+  session,
+  hand,
+  entry,
+  onSeek,
+}: {
+  session: string;
+  hand: Hand;
+  entry: CorrectionEntry | undefined;
+  onSeek: (t: number) => void;
+}) {
+  const [editing, setEditing] = useState(false);
   // Every street the board reached, plus any with actions (a hand can end before its board is read).
   const streets = STREETS.filter((s) => hand.board.length >= BOARD_AT[s] || hand.actions.some((a) => a.street === s));
   // Uncalled bets come back on the street they were made: the seat's last street with chips in.
@@ -107,8 +121,29 @@ export function HandView({ hand, onSeek }: { hand: Hand; onSeek: (t: number) => 
           <button className="rounded-md bg-secondary px-2 py-1 font-mono text-[11px] hover:bg-secondary/70" onClick={() => onSeek(hand.start_ts)}>
             ▶ {clock(hand.start_ts)}
           </button>
+          <button className="rounded-md bg-secondary px-2 py-1 font-mono text-[11px] hover:bg-secondary/70" onClick={() => setEditing(!editing)}>
+            {editing ? "Close" : "Edit"}
+          </button>
         </div>
       </header>
+
+      {editing && <CorrectionForm session={session} hand={hand} entry={entry} onDone={() => setEditing(false)} />}
+
+      {hand.review && (hand.review.note || hand.review.corrected.length > 0 || hand.review.checked) && (
+        <section className="space-y-0.5 rounded-md border border-border px-3 py-2 font-mono text-[11px]">
+          {hand.review.note && <p className="whitespace-pre-wrap text-foreground">{hand.review.note}</p>}
+          {hand.review.corrected.map((c) => (
+            <p key={c} className="text-muted-foreground">
+              corrected: {c}
+            </p>
+          ))}
+          {hand.review.checked && (
+            <p className="text-emerald-400">
+              Checked by eye{hand.review.cleared?.length ? `; cleared: ${hand.review.cleared.join("; ")}` : ""}
+            </p>
+          )}
+        </section>
+      )}
 
       {(hand.flags.problems.length > 0 || hand.flags.incomplete || hand.flags.cards_resolved.length > 0) && (
         <ul className="space-y-0.5 rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2 font-mono text-[11px] text-amber-200">

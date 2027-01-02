@@ -3,11 +3,11 @@
 import { useMemo, useRef, useState } from "react";
 
 import { clock, money, signedClass } from "../format";
-import type { Hand } from "../types";
+import { handKey, type CorrectionEntry, type Hand } from "../types";
 import { Cards, HandView } from "./HandView";
 import { SessionChart } from "./SessionChart";
 
-type Filter = "all" | "flagged" | "all-ins" | "folds" | "low" | "won" | "lost";
+type Filter = "all" | "flagged" | "all-ins" | "folds" | "low" | "won" | "lost" | "reviewed";
 
 const FILTERS: { key: Filter; label: string; title: string }[] = [
   { key: "all", label: "All", title: "Every hand, in order" },
@@ -17,6 +17,7 @@ const FILTERS: { key: Filter; label: string; title: string }[] = [
   { key: "low", label: "Low confidence", title: "Flagged, partly off screen, under the HANDS panel, or a card fixed" },
   { key: "won", label: "Biggest won", title: "Largest hero wins first" },
   { key: "lost", label: "Biggest lost", title: "Largest hero losses first" },
+  { key: "reviewed", label: "Noted or corrected", title: "Hands with an entry in the corrections file" },
 ];
 
 /** Hero folded facing a bet or raise of at least 90% of the pot before it. */
@@ -55,15 +56,30 @@ function matches(hand: Hand, filter: Filter): boolean {
       return (hand.result.hero_net ?? 0) > 0;
     case "lost":
       return (hand.result.hero_net ?? 0) < 0;
+    case "reviewed":
+      return hand.review !== undefined;
     default:
       return true;
   }
 }
 
-export function ReviewSession({ id, hands, hasVideo }: { id: string; hands: Hand[]; hasVideo: boolean }) {
+export function ReviewSession({
+  id,
+  hands,
+  hasVideo,
+  corrections,
+}: {
+  id: string;
+  hands: Hand[];
+  hasVideo: boolean;
+  corrections: Record<string, CorrectionEntry>;
+}) {
   const [filter, setFilter] = useState<Filter>("all");
   const [table, setTable] = useState<string>("");
-  const [picked, setPicked] = useState<Hand | null>(hands[0] ?? null);
+  // Kept by table and start, so the same hand stays open when a save reloads the hands.
+  const [pickedKey, setPickedKey] = useState<string | null>(hands[0] ? handKey(hands[0]) : null);
+  const picked = hands.find((h) => handKey(h) === pickedKey) ?? null;
+  const setPicked = (h: Hand) => setPickedKey(handKey(h));
   const video = useRef<HTMLVideoElement>(null);
   const tables = useMemo(() => [...new Set(hands.map((h) => h.table_name))].sort(), [hands]);
 
@@ -136,11 +152,13 @@ export function ReviewSession({ id, hands, hasVideo }: { id: string; hands: Hand
             <li key={`${h.table_name}-${h.start_ts}`}>
               <button
                 onClick={() => open(h)}
-                className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-secondary/60 ${picked === h ? "bg-secondary" : ""}`}
+                className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-secondary/60 ${picked && handKey(picked) === handKey(h) ? "bg-secondary" : ""}`}
               >
                 <span className="w-12 font-mono text-[10px] text-muted-foreground tabular-nums">{clock(h.start_ts)}</span>
                 <Cards cards={h.hero.cards} />
                 <span className="ml-auto flex items-center gap-1.5">
+                  {h.review?.note && <span className="text-muted-foreground" title={h.review.note}>✎</span>}
+                  {h.review?.checked && <span className="text-emerald-400" title="checked by eye">✓</span>}
                   {h.flags.problems.length > 0 && <span className="text-amber-400" title={h.flags.problems.join("; ")}>!</span>}
                   {h.flags.incomplete && <span className="text-muted-foreground" title="partly off screen">◐</span>}
                   {(h.equity?.all_in.length ?? 0) > 0 && <span className="font-mono text-[9px] text-muted-foreground">AI</span>}
@@ -150,7 +168,11 @@ export function ReviewSession({ id, hands, hasVideo }: { id: string; hands: Hand
             </li>
           ))}
         </ol>
-        <div className="min-w-0">{picked ? <HandView hand={picked} onSeek={seek} /> : null}</div>
+        <div className="min-w-0">
+          {picked ? (
+            <HandView key={pickedKey} session={id} hand={picked} entry={corrections[picked.review?.key ?? handKey(picked)]} onSeek={seek} />
+          ) : null}
+        </div>
       </div>
     </div>
   );

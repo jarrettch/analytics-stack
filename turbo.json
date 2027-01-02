@@ -18,6 +18,7 @@
       ],
       "env": [
         "PLO_REVIEW_DIR",
+        "PLO_REVIEW_PACKAGE",
         "PLO_REVIEW_VIDEO_DIRS"
       ]
     },
