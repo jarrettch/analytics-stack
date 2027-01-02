@@ -743,7 +743,7 @@ async def _get_polymarket_json(path: str, params: list[tuple[str, str]]) -> list
     return json.loads(body)
 
 
-async def _fetch_polymarket_moneylines(slugs: list[str]) -> dict[str, dict]:
+async def _fetch_polymarket_moneylines(league: LeagueConfig, slugs: list[str]) -> dict[str, dict]:
     """Moneyline markets by slug, leaving out any that can't be fetched.
 
     Gamma lists open markets unless asked for closed ones.
@@ -759,7 +759,7 @@ async def _fetch_polymarket_moneylines(slugs: list[str]) -> dict[str, dict]:
             ])
         except Exception:
             # Tile sizes don't need prices, so keep what we have.
-            logger.warning("Polymarket moneyline fetch failed (closed=%s)", closed, exc_info=True)
+            logger.warning("Polymarket moneyline fetch failed for %s (closed=%s)", league.id, closed, exc_info=True)
             continue
         found.update({market["slug"]: market for market in page if market.get("slug")})
     return found
@@ -776,7 +776,7 @@ async def _fetch_polymarket_league(league: LeagueConfig, series_id: str) -> list
         ("include_markets", "false"),
     ])
     games = normalize_polymarket_league_events(events, league)
-    attach_polymarket_prices(games, await _fetch_polymarket_moneylines([game["id"] for game in games]))
+    attach_polymarket_prices(games, await _fetch_polymarket_moneylines(league, [game["id"] for game in games]))
     return games
 
 
