@@ -7,7 +7,11 @@ import { useState } from "react";
 import { clock } from "../../format";
 import type { QueueItem } from "../../types";
 
-const describe = (roi: string) => roi.replace(/^seat(\d)\./, "seat $1 ").replace(/^(board|hero)(\d)$/, "$1 card $2");
+const describe = (roi: string) =>
+  roi.replace(/^seat(\d)\./, "seat $1 ").replace(/^(board|hero)(\d)$/, (_, where: string, i: string) => `${where} card ${Number(i) + 1}`);
+
+/** The cache's value for a region with nothing in it. */
+const nothing = (roi: string) => (/\.(backs|button)$/.test(roi) ? "no" : "none");
 
 function Item({ session, item }: { session: string; item: QueueItem }) {
   const router = useRouter();
@@ -16,11 +20,13 @@ function Item({ session, item }: { session: string; item: QueueItem }) {
 
   const send = async (value: string | null | undefined) => {
     setState({ kind: "saving" });
+    setText(value ?? item.read ?? "");
     const res = await fetch(`/poker/review/reads/${encodeURIComponent(session)}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(value === undefined ? { key: item.key } : { key: item.key, value }),
-    });
+    }).catch(() => null);
+    if (!res) return setState({ kind: "error", message: "No answer from the dev server; is it running?" });
     const reply = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
     if (!res.ok || !reply.ok) return setState({ kind: "error", message: reply.error ?? `HTTP ${res.status}` });
     setState({ kind: "idle" });
@@ -62,7 +68,7 @@ function Item({ session, item }: { session: string; item: QueueItem }) {
         <button type="submit" className="h-7 rounded-md bg-foreground px-3 text-background disabled:opacity-50" disabled={state.kind === "saving"}>
           Save
         </button>
-        <button type="button" className={button} disabled={state.kind === "saving"} onClick={() => void send("none")}>
+        <button type="button" className={button} disabled={state.kind === "saving"} onClick={() => void send(nothing(item.roi))}>
           Nothing shown
         </button>
         <button type="button" className={button} disabled={state.kind === "saving"} onClick={() => void send(null)}>
@@ -80,13 +86,15 @@ function Item({ session, item }: { session: string; item: QueueItem }) {
   );
 }
 
+const NO_HAND = "outside any hand";
+
 /** The queue, grouped by the flagged hand each read falls in. */
 export function QueueList({ session, items, problemsNow }: { session: string; items: QueueItem[]; problemsNow: Record<string, string[]> }) {
   const [openOnly, setOpenOnly] = useState(false);
   const groups = new Map<string, QueueItem[]>();
   for (const item of items) {
     if (openOnly && item.answer) continue;
-    const k = item.hand ?? "outside any flagged hand";
+    const k = item.hand ?? NO_HAND;
     groups.set(k, [...(groups.get(k) ?? []), item]);
   }
   const unanswered = items.filter((i) => !i.answer).length;
@@ -105,10 +113,14 @@ export function QueueList({ session, items, problemsNow }: { session: string; it
         return (
           <section key={hand} className="space-y-2">
             <header className="flex flex-wrap items-baseline gap-x-3 font-mono text-[12px]">
-              <Link href={`/poker/review/${encodeURIComponent(session)}?hand=${encodeURIComponent(hand)}`} className="font-semibold hover:underline">
-                {hand}
-              </Link>
-              {now === undefined ? (
+              {hand === NO_HAND ? (
+                <span className="font-semibold">{hand}</span>
+              ) : (
+                <Link href={`/poker/review/${encodeURIComponent(session)}?hand=${encodeURIComponent(hand)}`} className="font-semibold hover:underline">
+                  {hand}
+                </Link>
+              )}
+              {hand === NO_HAND ? null : now === undefined ? (
                 <span className="text-muted-foreground">no longer found in the hands</span>
               ) : now.length === 0 ? (
                 <span className="text-emerald-400">reconciles now</span>

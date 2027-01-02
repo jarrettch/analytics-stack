@@ -28,3 +28,12 @@ export const SUIT_CLASS: Record<string, string> = {
   h: "text-red-400",
   s: "text-foreground",
 };
+
+/** "As Kd 7c" or "AsKd7c" -> ["As", "Kd", "7c"]; "10" for T, "?" for unread. Null if anything else is in there. */
+export function parseCards(text: string): (string | null)[] | null {
+  const card = /(10|[2-9TJQKA])([cdhs])|\?\??/gi;
+  if (text.replace(card, "").replace(/[\s,]/g, "")) return null;
+  return [...text.matchAll(card)].map(([, rank, suit]) =>
+    rank && suit ? (rank === "10" ? "T" : rank.toUpperCase()) + suit.toLowerCase() : null,
+  );
+}

@@ -5,7 +5,6 @@
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import path from "node:path";
-import { Readable } from "node:stream";
 
 const TYPES: Record<string, string> = {
   ".mp4": "video/mp4",
@@ -18,14 +17,34 @@ const TYPES: Record<string, string> = {
 /** Largest range served per request when the browser asks for "the rest". */
 const CHUNK = 8 * 1024 * 1024;
 
+/**
+ * Part of a file as a response body. The browser drops requests all the time
+ * while seeking; `Readable.toWeb` then throws by writing to the closed body, so
+ * the file is read only as the body asks for more, and closed when it's dropped.
+ */
+function body(file: string, signal: AbortSignal, range?: { start: number; end: number }): ReadableStream<Uint8Array> {
+  const stream = createReadStream(file, range);
+  const chunks = stream[Symbol.asyncIterator]() as AsyncIterator<Buffer>;
+  signal.addEventListener("abort", () => stream.destroy(), { once: true });
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const next = await chunks.next();
+      if (next.done) controller.close();
+      else controller.enqueue(new Uint8Array(next.value));
+    },
+    cancel() {
+      stream.destroy();
+    },
+  });
+}
+
 export async function serveFile(request: Request, file: string): Promise<Response> {
   const size = (await stat(file)).size;
   const type = TYPES[path.extname(file).toLowerCase()] ?? "application/octet-stream";
   const headers = { "Content-Type": type, "Accept-Ranges": "bytes", "Cache-Control": "no-store" };
   const range = request.headers.get("range");
-  if (!range) {
-    const body = Readable.toWeb(createReadStream(file)) as ReadableStream;
-    return new Response(body, { headers: { ...headers, "Content-Length": String(size) } });
+  if (!range || request.method === "HEAD") {
+    return new Response(request.method === "HEAD" ? null : body(file, request.signal), { headers: { ...headers, "Content-Length": String(size) } });
   }
   const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
   let start = match?.[1] ? Number(match[1]) : NaN;
@@ -40,8 +59,7 @@ export async function serveFile(request: Request, file: string): Promise<Respons
     return new Response(null, { status: 416, headers: { ...headers, "Content-Range": `bytes */${size}` } });
   }
   end = Math.min(end, size - 1);
-  const body = Readable.toWeb(createReadStream(file, { start, end })) as ReadableStream;
-  return new Response(body, {
+  return new Response(body(file, request.signal, { start, end }), {
     status: 206,
     headers: { ...headers, "Content-Length": String(end - start + 1), "Content-Range": `bytes ${start}-${end}/${size}` },
   });

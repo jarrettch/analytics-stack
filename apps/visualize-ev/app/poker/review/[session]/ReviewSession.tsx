@@ -20,23 +20,32 @@ const FILTERS: { key: Filter; label: string; title: string }[] = [
   { key: "reviewed", label: "Noted or corrected", title: "Hands with an entry in the corrections file" },
 ];
 
-/** Hero folded facing a bet or raise of at least 90% of the pot before it. */
+/**
+ * Hero folded facing a bet or raise of at least 90% of the pot. A raise is
+ * sized as the table sizes it: what it adds over calling, against the pot
+ * after that call. Preflop, the blinds are the bet to call.
+ */
 export function foldsToPotBet(hand: Hand): boolean {
   let pot = 0;
   let street = "";
   let high = 0;
   let facing = 0;
+  let totals: Record<number, number> = {}; // each seat's total on the street
   for (const a of hand.actions) {
     if (a.street !== street) {
       street = a.street;
       high = 0;
       facing = 0;
+      totals = {};
     }
-    if (a.seat === hand.hero.seat && a.type === "FOLD") return facing >= 0.9 && facing > 0;
-    if ((a.type === "BET" || a.type === "RAISE") && a.to_amount > high) {
-      facing = pot > 0 ? (a.to_amount - high) / (pot / 100) : 0;
-      high = a.to_amount;
+    if (a.seat === hand.hero.seat && a.type === "FOLD") return facing >= 0.9;
+    const to = Math.round(a.to_amount * 100);
+    if (a.type === "BET" || a.type === "RAISE") {
+      const call = high - (totals[a.seat] ?? 0);
+      facing = pot > 0 ? (to - high) / (pot + call) : 0;
     }
+    totals[a.seat] = to;
+    high = Math.max(high, to);
     pot += Math.round(a.amount * 100);
   }
   return false;
@@ -99,25 +108,31 @@ export function ReviewSession({
   }, [hands, filter, table]);
 
   // Without the recording, play the clip holding the time, if there is one.
-  const [clip, setClip] = useState<Clip | null>(null);
   const useClips = !hasVideo && clips !== null && clips.length > 0;
-  const seek = (t: number) => {
+  const clipAt = (t: number) => clips?.find((c) => t >= c.first_frame_ts && t < c.end_ts) ?? null;
+  const [clip, setClip] = useState<Clip | null>(() => (useClips && picked ? clipAt(picked.start_ts) : null));
+  /** Where to start once a clip has loaded; only the last one asked for counts. */
+  const startAt = useRef<{ file: string; t: number } | null>(null);
+  const play = (at: number) => {
     const v = video.current;
     if (!v) return;
-    const go = (at: number) => {
-      v.currentTime = Math.max(0, at - 1);
-      void v.play().catch(() => {});
-    };
-    if (!useClips) return go(t);
-    const next = clips.find((c) => t >= c.first_frame_ts && t < c.end_ts);
-    if (!next) {
-      v.pause();
-      setClip(null);
-      return;
-    }
-    if (next.file === clip?.file) return go(t - next.first_frame_ts);
+    v.currentTime = Math.max(0, at - 1);
+    void v.play().catch(() => {});
+  };
+  const seek = (t: number) => {
+    if (!useClips) return play(t);
+    const next = clipAt(t);
+    startAt.current = null;
+    if (next && next.file === clip?.file && (video.current?.readyState ?? 0) > 0) return play(t - next.first_frame_ts);
+    if (next) startAt.current = { file: next.file, t: t - next.first_frame_ts };
+    else video.current?.pause();
     setClip(next);
-    v.addEventListener("loadedmetadata", () => go(t - next.first_frame_ts), { once: true });
+  };
+  const loaded = () => {
+    const start = startAt.current;
+    if (!start || !video.current?.currentSrc.endsWith(`/${start.file}`)) return;
+    startAt.current = null;
+    play(start.t);
   };
   const open = (hand: Hand) => {
     setPicked(hand);
@@ -140,6 +155,7 @@ export function ReviewSession({
             }
             controls
             preload="metadata"
+            onLoadedMetadata={loaded}
           />
           {useClips && (
             <p className="font-mono text-[11px] text-muted-foreground">

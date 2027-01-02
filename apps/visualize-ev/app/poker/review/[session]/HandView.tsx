@@ -129,12 +129,17 @@ export function HandView({
 
       {editing && <CorrectionForm session={session} hand={hand} entry={entry} onDone={() => setEditing(false)} />}
 
-      {hand.review && (hand.review.note || hand.review.corrected.length > 0 || hand.review.checked) && (
+      {hand.review && (hand.review.note || hand.review.corrected.length > 0 || hand.review.skipped || hand.review.checked) && (
         <section className="space-y-0.5 rounded-md border border-border px-3 py-2 font-mono text-[11px]">
           {hand.review.note && <p className="whitespace-pre-wrap text-foreground">{hand.review.note}</p>}
           {hand.review.corrected.map((c) => (
             <p key={c} className="text-muted-foreground">
               corrected: {c}
+            </p>
+          ))}
+          {hand.review.skipped?.map((c) => (
+            <p key={c} className="text-amber-400">
+              not applied: {c}
             </p>
           ))}
           {hand.review.checked && (
@@ -145,7 +150,7 @@ export function HandView({
         </section>
       )}
 
-      {(hand.flags.problems.length > 0 || hand.flags.incomplete || hand.flags.cards_resolved.length > 0) && (
+      {(hand.flags.problems.length > 0 || hand.flags.incomplete || hand.flags.covered || hand.flags.cards_resolved.length > 0) && (
         <ul className="space-y-0.5 rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2 font-mono text-[11px] text-amber-200">
           {hand.flags.incomplete && <li>Part of this hand wasn&apos;t on screen.</li>}
           {hand.flags.covered && <li>Some seats were under the HANDS panel; their actions come from the pot.</li>}

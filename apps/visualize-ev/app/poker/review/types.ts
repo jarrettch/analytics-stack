@@ -60,7 +60,7 @@ export type Hand = {
   pots: { amount: number; eligible_seats: number[]; winners: number[] }[];
   won: Record<string, number>;
   uncalled: Record<string, number>;
-  rake: number;
+  rake: number | null;
   result: { hero_net: number | null };
   flags: {
     incomplete: boolean;
@@ -71,15 +71,18 @@ export type Hand = {
   };
   equity?: Equity;
   /** Present when the corrections overlay has an entry for this hand. */
-  review?: { key: string; corrected: string[]; note?: string; checked?: boolean; cleared?: string[] };
+  review?: { key: string; corrected: string[]; skipped?: string[]; note?: string; checked?: boolean; cleared?: string[] };
 };
+
+/** A fixed amount, and the action it was made for: it isn't applied to any other (`was`: the amount read). */
+export type ActionFix = { to_amount: number; street: Street; seat: number; type: string; was: number };
 
 /** One hand's entry in the corrections overlay (see plo_review/corrections.py). */
 export type CorrectionEntry = {
   hero?: (string | null)[];
   board?: (string | null)[];
   showdown?: Record<string, (string | null)[] | null>;
-  actions?: Record<string, { to_amount: number }>;
+  actions?: Record<string, ActionFix>;
   won?: Record<string, number>;
   checked?: boolean;
   note?: string;

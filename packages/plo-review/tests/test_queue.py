@@ -30,7 +30,7 @@ def test_dropped_reads_in_flagged_hands_are_queued():
 def test_answered_reads_stay_listed_after_their_hand_reconciles():
     clean = [{**h, "flags": {"problems": []}} for h in HANDS]
     got = queue.items(ROWS, clean, {"1/seat3.stack@14.000": {"value": "4.79"}})
-    assert [i.key for i in got] == ["1/seat3.stack@14.000"]
+    assert [(i.key, i.hand) for i in got] == [("1/seat3.stack@14.000", "PLO1@10.00")]
 
 
 def test_answers_replace_reads_and_cant_tell_leaves_them_dropped():

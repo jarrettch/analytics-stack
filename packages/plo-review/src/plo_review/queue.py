@@ -102,8 +102,10 @@ def items(rows: list[dict], hand_rows: list[dict], answers: dict[str, dict]) -> 
         if not (dropped(r) or k in answers):
             continue
         table = tables.get(r["track"])
+        # An answered read keeps its hand after the hand reconciles.
+        among = [*flagged, *hand_rows] if k in answers else flagged
         hand = next(
-            (h for h in flagged if h["table_name"] == table and h["start_ts"] - 1 <= r["t"] <= h["end_ts"] + 1),
+            (h for h in among if h["table_name"] == table and h["start_ts"] - 1 <= r["t"] <= h["end_ts"] + 1),
             None,
         )
         if hand is None and k not in answers:
@@ -112,7 +114,7 @@ def items(rows: list[dict], hand_rows: list[dict], answers: dict[str, dict]) -> 
             Item(
                 k, r["track"], r["roi"], r["t"], r.get("since", r["t"]), table or "?", r.get("value"), r.get("agreement", 0.0),
                 hand and f"{hand['table_name']}@{hand['start_ts']:.2f}",
-                (hand["flags"]["problems"] or hand["review"].get("cleared", [])) if hand else [],
+                (hand["flags"]["problems"] or hand.get("review", {}).get("cleared", [])) if hand else [],
             )
         )  # fmt: skip
     return out
@@ -173,7 +175,10 @@ class Cropper:
         map_name = _seat_map_at(self.rows, item.track, t)
         if map_name is None:
             return None
-        frame = self.video.frame_at(t)
+        try:
+            frame = self.video.frame_at(t)
+        except ValueError:  # past the last frame, as a read at the very end can be
+            return None
         for table in find_tables(frame, self.logo, self.close):
             _, info = read_title(frame, table)
             if info is None or info.name != item.table:

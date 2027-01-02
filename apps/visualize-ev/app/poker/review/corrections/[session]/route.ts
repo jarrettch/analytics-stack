@@ -8,32 +8,35 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 
-import { correctionsFile, isSessionId, reviewDir } from "../../data";
-import { rebuildHands, writeJson } from "../../rebuild";
+import { correctionsFile, reviewDir, sessionFrom } from "../../data";
+import { fromReviewPage, oneAtATime, rebuildHands, writeJson } from "../../rebuild";
 import type { CorrectionEntry } from "../../types";
 
 const KEY = /^[\w.-]+@\d+\.\d{2}$/;
 
 export async function POST(request: Request, { params }: { params: Promise<{ session: string }> }) {
-  const { session } = await params;
-  const id = decodeURIComponent(session);
+  const id = sessionFrom((await params).session);
   const dir = reviewDir();
-  if (!dir || !isSessionId(id)) return new Response(null, { status: 404 });
+  if (!dir || !id) return new Response(null, { status: 404 });
+  if (!fromReviewPage(request)) return Response.json({ error: "only the review page on this machine can save" }, { status: 403 });
   const body = (await request.json().catch(() => null)) as { key?: unknown; entry?: unknown } | null;
-  if (!body || typeof body.key !== "string" || !KEY.test(body.key)) {
+  const key = body?.key;
+  if (typeof key !== "string" || !KEY.test(key)) {
     return Response.json({ error: "key: TABLE@START" }, { status: 400 });
   }
-  if (body.entry !== null && (typeof body.entry !== "object" || Array.isArray(body.entry))) {
+  const entry = body?.entry;
+  if (typeof entry !== "object" || Array.isArray(entry)) {
     return Response.json({ error: "entry: an object, or null to remove it" }, { status: 400 });
   }
 
-  const file = correctionsFile(id)!;
-  const overlay = existsSync(file) ? (JSON.parse(await readFile(file, "utf8")) as { hands?: Record<string, CorrectionEntry> }) : {};
-  const hands = overlay.hands ?? {};
-  if (body.entry === null) delete hands[body.key];
-  else hands[body.key] = body.entry as CorrectionEntry;
-  await writeJson(file, { hands });
-
-  const result = await rebuildHands(dir, id, (l) => l.startsWith("corrections") || l.includes("correction "));
+  const result = await oneAtATime(id, async () => {
+    const file = correctionsFile(id)!;
+    const overlay = existsSync(file) ? (JSON.parse(await readFile(file, "utf8")) as { hands?: Record<string, CorrectionEntry> }) : {};
+    const hands = overlay.hands ?? {};
+    if (entry === null) delete hands[key];
+    else hands[key] = entry as CorrectionEntry;
+    await writeJson(file, { hands });
+    return rebuildHands(dir, id, (l) => l.startsWith("corrections") || l.includes("correction "));
+  });
   return Response.json(result, { status: result.ok ? 200 : 500 });
 }

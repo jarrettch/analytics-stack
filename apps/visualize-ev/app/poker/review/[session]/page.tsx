@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
-import { findVideo, isSessionId, loadClips, loadCorrections, loadHands, loadQueue, reviewDir, summarize } from "../data";
+import { findVideo, loadClips, loadCorrections, loadHands, loadQueue, sessionFrom, summarize } from "../data";
 import { money, signedClass } from "../format";
 import { ReviewSession } from "./ReviewSession";
 
@@ -16,10 +16,9 @@ export default async function SessionPage({
   params: Promise<{ session: string }>;
   searchParams: Promise<{ hand?: string }>;
 }) {
-  const { session } = await params;
+  const id = sessionFrom((await params).session);
   const { hand } = await searchParams;
-  const id = decodeURIComponent(session);
-  if (!reviewDir() || !isSessionId(id)) notFound();
+  if (!id) notFound();
   const hands = await loadHands(id);
   if (!hands) notFound();
   const s = summarize(id, hands);

@@ -97,10 +97,13 @@ def keyframe_at_or_before(video: Path, t: float) -> float:
 
 
 def cut(video: Path, start: float, end: float, out: Path) -> None:
-    """Stream-copies [start, end) of `video` to `out`; `start` should be a keyframe."""
+    """Stream-copies [start, end) of `video` to `out`; `start` should be a keyframe.
+
+    Its time is given to the microsecond: rounded to the millisecond it can fall
+    just before the keyframe, and the copy then starts on the one before that."""
     subprocess.run(
         [
-            "ffmpeg", "-v", "error", "-y", "-ss", f"{start:.3f}", "-i", str(video),
+            "ffmpeg", "-v", "error", "-y", "-ss", f"{start:.6f}", "-i", str(video),
             "-t", f"{end - start:.3f}", "-map", "0:v:0", "-map", "0:a?", "-c", "copy",
             "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", str(out),
         ],

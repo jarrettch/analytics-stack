@@ -200,6 +200,9 @@ def _hands(args: argparse.Namespace) -> int:
         print(f"corrections: {len(overlay) - len(orphans)} of {len(overlay)} applied")
     for k in orphans:
         print(f"  correction {k} matches no hand (kept in the corrections file)")
+    for row in rows:
+        for what in row.get("review", {}).get("skipped", []):
+            print(f"  correction {row['review']['key']} not applied: {what}")
     for h in found:
         if args.all or h.problems:
             print(hands.summary(h))
@@ -219,13 +222,14 @@ def _hands(args: argparse.Namespace) -> int:
     return 0
 
 
-def _find_video(name: str, given: str | None) -> Path:
+def _find_video(name: str, given: str | None) -> Path | None:
     import os
 
     if given:
-        return Path(given).expanduser()
+        path = Path(given).expanduser()
+        return path if path.is_file() else None
     dirs = os.environ.get("PLO_REVIEW_VIDEO_DIRS", "~/Poker/Sessions:~/Movies").split(":")
-    return next((p for d in dirs if d and (p := Path(d).expanduser() / name).exists()), Path(name))
+    return next((p for d in dirs if d and name and (p := Path(d).expanduser() / name).is_file()), None)
 
 
 def _queue(args: argparse.Namespace) -> int:
@@ -244,10 +248,10 @@ def _queue(args: argparse.Namespace) -> int:
     answers = queue.load(queue.path_for(review, stem))
     name = next((r["video"] for r in rows if r.get("event") == "meta"), "")
     video = _find_video(name, args.video)
-    if not video.exists():
-        print(f"recording not found: {video.name}; listing the queue without crops")
+    if not video:
+        print(f"recording not found: {args.video or name or stem}; listing the queue without crops")
     out = review / "queue" / stem
-    q = queue.build(video if video.exists() else None, rows, hand_rows, answers, out)
+    q = queue.build(video, rows, hand_rows, answers, out)
     open_items = [i for i in q["items"] if i["answer"] is None]
     hands_in = {i["hand"] for i in open_items if i["hand"]}
     print(f"{len(q['items'])} reads in the queue, {len(open_items)} unanswered, in {len(hands_in)} flagged hands -> {out}")
@@ -269,9 +273,10 @@ def _clips(args: argparse.Namespace) -> int:
         print(f"no hands for {stem}: run plo-review hands first")
         return 1
     rows = [json.loads(line) for line in hands_file.read_text().splitlines() if line.strip()]
-    video = _find_video(rows[0]["video_file"] if rows else "", args.video)
-    if not video.exists():
-        print(f"recording not found: {video.name} (pass --video PATH, or set PLO_REVIEW_VIDEO_DIRS)")
+    name = rows[0]["video_file"] if rows else ""
+    video = _find_video(name, args.video)
+    if not video:
+        print(f"recording not found: {args.video or name or stem} (pass --video PATH, or set PLO_REVIEW_VIDEO_DIRS)")
         return 1
     out = review / "clips" / stem
     index = clips.make(video, rows, out, every=args.all, top=args.top)

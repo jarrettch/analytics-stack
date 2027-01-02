@@ -32,9 +32,23 @@ function videoDirs(): string[] {
   return (process.env.PLO_REVIEW_VIDEO_DIRS ?? "~/Poker/Sessions:~/Movies").split(":").filter(Boolean).map(expand);
 }
 
-/** Session ids are recording names like `2026-12-25 14-11-22`: nothing that can leave the folder. */
+/**
+ * Session ids are recording names like `2026-12-25 14-11-22`: nothing that can
+ * leave the folder, or be taken for an option by `plo-review`.
+ */
 export function isSessionId(id: string): boolean {
-  return /^[\w .-]+$/.test(id) && !id.includes("..");
+  return /^\w[\w .-]*$/.test(id) && !id.includes("..");
+}
+
+/** The session a URL names, or null when it isn't one or the review is turned off. */
+export function sessionFrom(segment: string): string | null {
+  if (!reviewDir()) return null;
+  try {
+    const id = decodeURIComponent(segment);
+    return isSessionId(id) ? id : null;
+  } catch {
+    return null; // a stray %
+  }
 }
 
 async function readLines<T>(file: string): Promise<T[]> {
@@ -56,7 +70,8 @@ const cents = (x: number | null | undefined) => Math.round((x ?? 0) * 100);
 
 export function summarize(id: string, hands: Hand[]): SessionSummary {
   const known = hands.filter((h) => h.result.hero_net !== null);
-  const withEv = known.filter((h) => h.equity && h.equity.hero_ev_net !== null);
+  // A hand with no all-in EV counts at its result, as on the session chart.
+  const hasEv = known.some((h) => h.equity && h.equity.hero_ev_net !== null);
   return {
     id,
     hands: hands.length,
@@ -65,7 +80,7 @@ export function summarize(id: string, hands: Hand[]): SessionSummary {
     tables: [...new Set(hands.map((h) => h.table_name))].length,
     stakes: [...new Set(hands.map((h) => h.stakes.join("/")))],
     heroNet: known.reduce((s, h) => s + cents(h.result.hero_net), 0) / 100,
-    heroEvNet: withEv.length ? withEv.reduce((s, h) => s + cents(h.equity!.hero_ev_net), 0) / 100 : null,
+    heroEvNet: hasEv ? known.reduce((s, h) => s + cents(h.equity?.hero_ev_net ?? h.result.hero_net), 0) / 100 : null,
     allInPots: hands.reduce((s, h) => s + (h.equity?.all_in.length ?? 0), 0),
     video: hands[0]?.video_file ?? null,
   };

@@ -9,39 +9,46 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 
-import { isSessionId, readsFile, reviewDir } from "../../data";
-import { rebuildHands, writeJson } from "../../rebuild";
+import { readsFile, reviewDir, sessionFrom } from "../../data";
+import { fromReviewPage, oneAtATime, rebuildHands, writeJson } from "../../rebuild";
 
 const KEY = /^\d+\/(?:pot|board\d|hero\d|seat\d\.(?:stack|bet|action|backs|button|shown))@\d+\.\d{3}$/;
-const AMOUNT = /^\d+(?:\.\d{1,2})?$/;
+const AMOUNT = /^\d+(?:\.\d{1,2})?~?$/;
 const CARD = /^[2-9TJQKA][cdhs]$/;
+const SHOWN_MIN = 3; // as reads.py: fewer cards than this isn't a shown hand
 const ACTIONS = new Set(["CALL", "CHECK", "FOLD", "BET", "RAISE", "BB", "SB", "ALL-IN", "STRADDLE", "POST", "SITTING OUT"]);
 
-/** The value in the cache's format for the region, or an error message. */
+/**
+ * The value in the cache's format for the region, or an error message. A `~`
+ * after an amount or a card marks it dimmed (a folded player's, a rabbit hunt).
+ */
 function check(roi: string, value: string): string | { error: string } {
   const kind = roi.replace(/^seat\d\./, "").replace(/\d$/, "");
   if (kind === "backs" || kind === "button") return value === "yes" || value === "no" ? value : { error: "yes or no" };
   if (value === "none") return value;
   if (kind === "stack" || kind === "bet" || kind === "pot") return AMOUNT.test(value) ? value : { error: "an amount like 12.86, or none" };
-  if (kind === "board") return CARD.test(value) ? value : { error: "a card like Td, or none" };
-  if (kind === "hero") return CARD.test(value.replace(/~$/, "")) ? value : { error: "a card like Td (Td~ if dimmed), or none" };
+  if (kind === "board" || kind === "hero") return CARD.test(value.replace(/~$/, "")) ? value : { error: "a card like Td (Td~ if dimmed), or none" };
   if (kind === "action") return ACTIONS.has(value) ? value : { error: `one of ${[...ACTIONS].join(", ")}, or none` };
-  const cards = value.split(" ");
-  return cards.length === 5 && cards.every((c) => CARD.test(c)) ? value : { error: "five cards like As Qh 9d 8s 5c, or none" };
+  const cards = value.split(/\s+/);
+  const read = cards.filter((c) => CARD.test(c)).length;
+  return cards.length === 5 && read >= SHOWN_MIN && cards.every((c) => c === "??" || CARD.test(c))
+    ? cards.join(" ")
+    : { error: `five cards like As Qh 9d ?? 5c (?? for one you can't read, ${SHOWN_MIN} or more read), or none` };
 }
 
 export async function POST(request: Request, { params }: { params: Promise<{ session: string }> }) {
-  const { session } = await params;
-  const id = decodeURIComponent(session);
+  const id = sessionFrom((await params).session);
   const dir = reviewDir();
-  if (!dir || !isSessionId(id)) return new Response(null, { status: 404 });
+  if (!dir || !id) return new Response(null, { status: 404 });
+  if (!fromReviewPage(request)) return Response.json({ error: "only the review page on this machine can save" }, { status: 403 });
   const body = (await request.json().catch(() => null)) as { key?: unknown; value?: unknown } | null;
-  if (!body || typeof body.key !== "string" || !KEY.test(body.key)) {
+  const key = body?.key;
+  if (!body || typeof key !== "string" || !KEY.test(key)) {
     return Response.json({ error: "key: TRACK/REGION@TIME" }, { status: 400 });
   }
   let value: string | null | undefined;
   if (typeof body.value === "string") {
-    const checked = check(body.key.slice(body.key.indexOf("/") + 1, body.key.indexOf("@")), body.value.trim());
+    const checked = check(key.slice(key.indexOf("/") + 1, key.indexOf("@")), body.value.trim());
     if (typeof checked !== "string") return Response.json(checked, { status: 400 });
     value = checked;
   } else if (body.value === null || body.value === undefined) {
@@ -50,12 +57,13 @@ export async function POST(request: Request, { params }: { params: Promise<{ ses
     return Response.json({ error: "value: a string, null, or left out" }, { status: 400 });
   }
 
-  const file = readsFile(id)!;
-  const reads = existsSync(file) ? ((JSON.parse(await readFile(file, "utf8")) as { reads?: Record<string, { value: string | null }> }).reads ?? {}) : {};
-  if (value === undefined) delete reads[body.key];
-  else reads[body.key] = { value };
-  await writeJson(file, { reads });
-
-  const result = await rebuildHands(dir, id, (l) => l.startsWith("answered read") || l.includes("hands, "));
+  const result = await oneAtATime(id, async () => {
+    const file = readsFile(id)!;
+    const reads = existsSync(file) ? ((JSON.parse(await readFile(file, "utf8")) as { reads?: Record<string, { value: string | null }> }).reads ?? {}) : {};
+    if (value === undefined) delete reads[key];
+    else reads[key] = { value };
+    await writeJson(file, { reads });
+    return rebuildHands(dir, id, (l) => l.startsWith("answered read") || l.includes("hands, "));
+  });
   return Response.json(result, { status: result.ok ? 200 : 500 });
 }

@@ -3,24 +3,14 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 
-import { money } from "../format";
-import { handKey, type CorrectionEntry, type Hand } from "../types";
-
-const CARD = /^[2-9TJQKA][cdhs]$/;
-
-/** "As Kd 7c" -> ["As", "Kd", "7c"]; "10" is accepted for T, "?" for unread. */
-function parseCards(text: string): (string | null)[] | null {
-  const parts = text.trim().split(/[\s,]+/).filter(Boolean);
-  const cards = parts.map((p) => {
-    if (p === "?" || p === "??") return null;
-    const c = p.replace(/^10/, "T");
-    const norm = c[0]!.toUpperCase() + (c[1] ?? "").toLowerCase();
-    return CARD.test(norm) ? norm : undefined;
-  });
-  return cards.includes(undefined) ? null : (cards as (string | null)[]);
-}
+import { money, parseCards } from "../format";
+import { handKey, type ActionFix, type CorrectionEntry, type Hand } from "../types";
 
 const show = (cards: (string | null)[] | undefined) => (cards ?? []).map((c) => c ?? "??").join(" ");
+
+/** Whether a saved fix is the one this action shows; the hand's actions can change under it. */
+const applied = (fix: ActionFix | undefined, a: Hand["actions"][number] | undefined): fix is ActionFix =>
+  fix !== undefined && a !== undefined && fix.street === a.street && fix.seat === a.seat && fix.type === a.type && fix.to_amount === a.to_amount;
 
 /**
  * Fixes for one hand, saved to the session's corrections overlay. Fields start
@@ -64,11 +54,20 @@ export function CorrectionForm({ session, hand, entry, onDone }: { session: stri
       showdown[seat] = c;
     }
     if (Object.keys(showdown).length) out.showdown = showdown;
-    const actions: Record<string, { to_amount: number }> = { ...(entry?.actions ?? {}) };
+    if (out.hero || out.board || out.showdown) {
+      const shownNow = Object.values({ ...hand.showdown, ...showdown }).flatMap((c) => c ?? []);
+      const cards = [...(out.hero ?? hand.hero.cards), ...(out.board ?? hand.board), ...hand.rabbit_hunt, ...shownNow].filter((c) => c !== null);
+      const twice = cards.find((c, i) => cards.indexOf(c) !== i);
+      if (twice) return `${twice} is in two places`;
+    }
+    // Fixes the hand no longer shows were skipped (HandView lists them), so saving drops them.
+    const actions = Object.fromEntries(Object.entries(entry?.actions ?? {}).filter(([i, fix]) => applied(fix, hand.actions[Number(i)])));
     for (const [i, text] of Object.entries(amounts)) {
       const v = Number(text);
       if (!text.trim() || Number.isNaN(v) || v < 0) return `Action ${Number(i) + 1}: an amount in dollars`;
-      actions[i] = { to_amount: v };
+      const a = hand.actions[Number(i)]!;
+      const before = entry?.actions?.[i];
+      actions[i] = { to_amount: v, street: a.street, seat: a.seat, type: a.type, was: applied(before, a) ? before.was : a.to_amount };
     }
     if (Object.keys(actions).length) out.actions = actions;
     const paid: Record<string, number> = { ...(entry?.won ?? {}) };
@@ -92,7 +91,8 @@ export function CorrectionForm({ session, hand, entry, onDone }: { session: stri
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ key, entry: empty ? null : built }),
-    });
+    }).catch(() => null);
+    if (!res) return setState({ kind: "error", message: "No answer from the dev server; is it running?" });
     const reply = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
     if (!res.ok || !reply.ok) return setState({ kind: "error", message: reply.error ?? `HTTP ${res.status}` });
     setState({ kind: "idle" });
@@ -145,7 +145,7 @@ export function CorrectionForm({ session, hand, entry, onDone }: { session: stri
                 <input
                   className={`${field} w-24 text-right`}
                   inputMode="decimal"
-                  value={amounts[String(i)] ?? money(entry?.actions?.[String(i)]?.to_amount ?? a.to_amount)}
+                  value={amounts[String(i)] ?? money(a.to_amount)}
                   onChange={(e) => setAmounts({ ...amounts, [String(i)]: e.target.value })}
                   aria-label={`Total on the ${a.street} after action ${i + 1}`}
                 />
@@ -183,7 +183,12 @@ export function CorrectionForm({ session, hand, entry, onDone }: { session: stri
           Cancel
         </button>
         {entry && (
-          <button type="button" onClick={() => void save(true)} className="ml-auto h-7 rounded-md bg-secondary px-3 text-muted-foreground">
+          <button
+            type="button"
+            disabled={state.kind === "saving"}
+            onClick={() => void save(true)}
+            className="ml-auto h-7 rounded-md bg-secondary px-3 text-muted-foreground disabled:opacity-50"
+          >
             Remove all corrections
           </button>
         )}

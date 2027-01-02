@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
-import { isSessionId, loadHands, loadQueue, reviewDir } from "../../data";
+import { loadHands, loadQueue, sessionFrom } from "../../data";
 import { handKey } from "../../types";
 import { QueueList } from "./QueueList";
 
@@ -10,9 +10,8 @@ export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "PLO5 review queue", robots: { index: false, follow: false } };
 
 export default async function QueuePage({ params }: { params: Promise<{ session: string }> }) {
-  const { session } = await params;
-  const id = decodeURIComponent(session);
-  if (!reviewDir() || !isSessionId(id)) notFound();
+  const id = sessionFrom((await params).session);
+  if (!id) notFound();
   const [items, hands] = await Promise.all([loadQueue(id), loadHands(id)]);
   if (!hands) notFound();
   // Each hand's problems as the hands stand now, after the answers so far.
@@ -30,7 +29,7 @@ export default async function QueuePage({ params }: { params: Promise<{ session:
       </p>
       {items === null ? (
         <p className="mt-6 rounded-md border border-border px-3 py-2 font-mono text-[12px] text-muted-foreground">
-          No queue yet: run <code>uv run plo-review queue &quot;{id}&quot;</code> in packages/plo-review.
+          No queue yet: run <code>uv run --extra ocr plo-review queue &quot;{id}&quot;</code> in packages/plo-review.
         </p>
       ) : (
         <div className="mt-6">
