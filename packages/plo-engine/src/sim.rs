@@ -355,6 +355,83 @@ fn deal_opponents(
     Some(dead)
 }
 
+/// Hero's equity in a hand reviewed after the fact, when some opponents'
+/// cards weren't shown: the known hands, plus `ranged` opponents dealt from
+/// `range`, on a partial board.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Spot {
+    /// One tally per known hand, in the order given (hero first, by convention).
+    pub known: Vec<Tally>,
+    /// The ranged opponents' combined share.
+    pub ranged: Tally,
+    /// Deals tried, including ones thrown out because a range hand couldn't fit.
+    pub attempts: u64,
+}
+
+/// Most ranged opponents in one spot: the table sizes pass 2 was checked at.
+pub const MAX_RANGED: usize = MAX_PLAYERS - 1;
+
+/// Monte Carlo equity of `known` hands against `ranged` opponents holding
+/// hands from `range`, on `board` (0, 3, 4 or 5 cards) with `dead` cards out.
+/// Opponents are dealt one at a time around every card already out
+/// ([`Dealing::Sequential`]), then the board is completed. Stops after
+/// `trials` deals or `20 * trials` attempts.
+pub fn vs_range_spot(
+    known: &[[Card; 5]],
+    board: &[Card],
+    dead: &[Card],
+    range: &Range,
+    ranged: usize,
+    trials: u32,
+    rng: &mut Rng,
+) -> Result<Spot, crate::exact::EquityError> {
+    use crate::exact::EquityError;
+    if known.is_empty() {
+        return Err(EquityError::HandCount(0));
+    }
+    if known.len() + ranged > crate::exact::MAX_HANDS {
+        return Err(EquityError::HandCount(known.len() + ranged));
+    }
+    if ranged == 0 || ranged > MAX_RANGED {
+        return Err(EquityError::RangedCount(ranged));
+    }
+    if !matches!(board.len(), 0 | 3 | 4 | 5) {
+        return Err(EquityError::BoardSize(board.len()));
+    }
+    let all: Vec<Card> = known.iter().flatten().chain(board).chain(dead).copied().collect();
+    let out = distinct_mask(&all).map_err(EquityError::Duplicate)?;
+    let holes: Vec<Hole> = known.iter().map(Hole::new).collect();
+    let mut spot = Spot { known: vec![Tally::default(); known.len()], ..Spot::default() };
+    let mut opponents = vec![[Card::from_index(0); 5]; ranged];
+    let mut cards = [Card::from_index(0); 5];
+    cards[..board.len()].copy_from_slice(board);
+    while spot.ranged.trials < trials && spot.attempts < 20 * trials as u64 {
+        spot.attempts += 1;
+        let Some(mut taken) = deal_opponents(&mut opponents, range, out, Dealing::Sequential, rng) else {
+            continue;
+        };
+        for card in &mut cards[board.len()..] {
+            *card = loop {
+                let c = Card::from_index(rng.below(52) as u8);
+                if taken & c.bit() == 0 {
+                    break c;
+                }
+            };
+            taken |= card.bit();
+        }
+        let made = Board::new(&cards);
+        let mine: Vec<HandRank> = holes.iter().map(|h| made.best(h)).collect();
+        let theirs: Vec<HandRank> = opponents.iter().map(|h| made.best(&Hole::new(h))).collect();
+        let best = mine.iter().chain(&theirs).copied().max().expect("at least one hand");
+        let winners = mine.iter().chain(&theirs).filter(|&&r| r == best).count() as f64;
+        for (tally, &rank) in spot.known.iter_mut().zip(&mine) {
+            tally.add(if rank == best { 1.0 / winners } else { 0.0 });
+        }
+        spot.ranged.add(theirs.iter().filter(|&&r| r == best).count() as f64 / winners);
+    }
+    Ok(spot)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -548,5 +625,64 @@ mod tests {
             assert!(pe > 1.0 / players as f64 && te < 1.0 / players as f64, "{players}-way: {pe} {te}");
             assert!(pe - te > 4.0 * p.std_error(), "{players}-way: {pe} {te}");
         }
+    }
+
+    #[test]
+    fn a_spot_adds_up_to_the_whole_pot() {
+        let range = Range::top(classes(), &id_order(), 0.5);
+        let hero = parse_exact("AhKh7c6d2s").unwrap();
+        let board = crate::card::parse_cards("9s4h2h5s").unwrap();
+        let spot = vs_range_spot(&[hero], &board, &[], &range, 2, 20_000, &mut Rng::new(3)).unwrap();
+        assert_eq!(spot.ranged.trials, 20_000);
+        let total = spot.known[0].equity() + spot.ranged.equity();
+        assert!((total - 1.0).abs() < 1e-9, "{total}");
+    }
+
+    #[test]
+    fn a_spot_against_every_hand_matches_an_exact_count_on_the_river() {
+        // r100 deals every raw hand equally, so one opponent on a full board can
+        // be checked against all C(42, 5) = 850,668 hands they could hold.
+        let range = Range::top(classes(), &id_order(), 1.0);
+        let hero = parse_exact("AhKh7c6d2s").unwrap();
+        let board: [Card; 5] = parse_exact("9s4h2h5sKd").unwrap();
+        let spot = vs_range_spot(&[hero], &board, &[], &range, 1, 100_000, &mut Rng::new(5)).unwrap();
+
+        let made = Board::new(&board);
+        let mine = made.best(&Hole::new(&hero));
+        let used = mask_of(&hero) | mask_of(&board);
+        let rest: Vec<Card> = (0..52).map(Card::from_index).filter(|c| used & c.bit() == 0).collect();
+        let (mut won, mut hands) = (0.0, 0u32);
+        let n = rest.len();
+        for a in 0..n {
+            for b in a + 1..n {
+                for c in b + 1..n {
+                    for d in c + 1..n {
+                        for e in d + 1..n {
+                            let theirs = made.best(&Hole::new(&[rest[a], rest[b], rest[c], rest[d], rest[e]]));
+                            won += if mine > theirs { 1.0 } else if mine == theirs { 0.5 } else { 0.0 };
+                            hands += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(hands, 850_668);
+        let exact = won / hands as f64;
+        let got = spot.known[0];
+        assert!((got.equity() - exact).abs() < 4.0 * got.std_error(), "{} vs exact {exact}", got.equity());
+    }
+
+    #[test]
+    fn a_spot_refuses_what_it_cant_deal() {
+        use crate::exact::EquityError;
+        let range = Range::top(classes(), &id_order(), 0.5);
+        let hero = parse_exact("AhKh7c6d2s").unwrap();
+        let mut rng = Rng::new(1);
+        assert_eq!(vs_range_spot(&[hero], &[], &[], &range, 0, 10, &mut rng), Err(EquityError::RangedCount(0)));
+        assert_eq!(vs_range_spot(&[hero], &[], &[], &range, 6, 10, &mut rng), Err(EquityError::RangedCount(6)));
+        assert_eq!(
+            vs_range_spot(&[hero, hero], &[], &[], &range, 1, 10, &mut rng),
+            Err(EquityError::Duplicate(crate::card::DuplicateCard(hero[0])))
+        );
     }
 }
