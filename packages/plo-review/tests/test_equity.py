@@ -38,7 +38,12 @@ class Fake:
 
     def __call__(self, requests):
         self.requests += requests
-        return [{"shares": self.shares_by_board[r["board"]], "runouts": 1} for r in requests]
+        return [self.answer(r) for r in requests]
+
+    def answer(self, r):
+        if "ranged" in r:
+            return {"known": [0.4] * len(r["hands"]), "ranged": 0.6, "std_error": [0.003] * len(r["hands"]), "trials": 20_000}
+        return {"shares": self.shares_by_board[r["board"]], "runouts": 1}
 
 
 def heads_up_flop_all_in(**kw):
@@ -161,3 +166,57 @@ def test_the_engine_answers_and_remembers(tmp_path):
     assert first[0]["shares"][0][0] == pytest.approx(11 / 38)  # the plo-engine test's river count
     again = equity.engine(tmp_path / "missing", memo)([request])  # answered from the memo, not the binary
     assert again == [first[0]]
+
+
+def test_unseen_opponents_get_a_range_but_never_the_all_in_line():
+    """Hero's flop shove is called by an opponent who mucks: equity against
+    r50 goes to the replayer, the all-in is left at its result."""
+    h = heads_up_flop_all_in(shown={})
+    fake = Fake({})
+    equity.annotate([h], fake, ranking="2026.11.27/pass1.csv")
+    asked = [r for r in fake.requests if "ranged" in r]
+    assert [(r["board"], r["ranged"], r["range"]) for r in asked] == [
+        ("", 1, 0.5),
+        ("9s4s2h", 1, 0.5),
+        ("9s4s2h5s", 1, 0.5),
+        ("9s4s2h5sKd", 1, 0.5),
+    ]
+    e = h["equity"]
+    assert e["vs_range"]["label"] == "unfiltered preflop range" and e["vs_range"]["range"] == "r50"
+    assert e["vs_range"]["by_street"]["flop"] == {"hero": 0.4, "std_error": 0.003, "known": {}, "ranged": 1}
+    assert e["all_in"] == [] and e["hero_ev_net"] == -1.0
+
+
+def test_more_unseen_opponents_than_a_range_deals_are_capped():
+    actions = [act("preflop", s, "POST_ANTE", 0.01) for s in range(8)] + [act("preflop", 0, "CHECK")]
+    pots = [{"amount": 0.08, "eligible_seats": list(range(8)), "winners": [0]}]
+    h = hand(actions, pots, {"0": 0.08}, hero_net=0.07, shown={}, board=[])
+    fake = Fake({})
+    equity.annotate([h], fake, ranking="2026.11.27/pass1.csv")
+    assert fake.requests[0]["ranged"] == 5
+    assert h["equity"]["vs_range"]["by_street"]["preflop"]["unseen"] == 7
+
+
+def test_no_range_equity_without_heros_cards():
+    h = heads_up_flop_all_in(shown={})
+    h["hero"]["cards"] = [None] * 5
+    fake = Fake({})
+    equity.annotate([h], fake, ranking="2026.11.27/pass1.csv")
+    assert fake.requests == [] and "vs_range" not in h["equity"]
+
+
+def test_no_ranking_means_no_range_equity():
+    h = heads_up_flop_all_in(shown={})
+    equity.annotate([h], Fake({}))
+    assert "vs_range" not in h["equity"]
+
+
+def test_the_engine_deals_from_the_trainer_ranking(tmp_path):
+    binary, ranking = equity.find_engine(), equity.find_ranking()
+    if binary is None or ranking is None:
+        pytest.skip("needs plo-engine's equity command and the trainer's pass1.csv")
+    request = {"hands": ["AhKh7c6d2s"], "board": "9s4h2h", "ranged": 2, "range": 0.5, "trials": 4000, "seed": 1}
+    [answer] = equity.engine(binary, tmp_path / "memo.jsonl", ranking)([request])
+    assert answer["trials"] == 4000
+    assert answer["known"][0] + answer["ranged"] == pytest.approx(1.0)
+    assert 0 < answer["std_error"][0] < 0.02

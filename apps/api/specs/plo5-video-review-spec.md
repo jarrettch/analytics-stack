@@ -214,6 +214,7 @@ Invokes `plo-engine` as a **Rust CLI reading and writing JSON lines** (no PyO3/m
   - **Rake by pot:** the client doesn't show it, and it isn't always taken the same way: all from the main pot at 2026-12-25 14-11-22 190 s, from each pot by size at 2026-12-12 17-50-07 352 s. So each pot's payout is solved from what each player was paid; only pots with the same winners are split by size. This reproduces the payouts on all 14 hands with valued pots.
   - The session line (`all-in EV` in the `hands` output) sums `hero_ev_net` over hands whose result is known; a hand with nothing valued counts at its result. On the current caches: 17 all-in pots valued; 2026-12-25 14-11-22 hero net −124.98 against all-in EV −25.16.
 - **Unrevealed spots (e.g. hero facing a big bet):** compute hero equity vs a range width (default `r50`, capping ranged opponents at 5 on 8-max) for display in the hand replayer only. Label it explicitly as an **unfiltered preflop range**, and never mix ranged estimates into the all-in EV line.
+  - **Built 2027-01-01:** `sim::vs_range_spot` deals the ranged opponents one at a time around every known card (sequential dealing, as the trainer's r50 columns), then completes the board; checked against an exact count over every opponent hand on a river. The `equity` binary takes `"ranged": N` requests with `--ranking PASS1.csv` (ranges cut by its `eq_4w_r100` column, as the trainer's are); `plo-review` finds the CSV at `$PLO_RANKING` or the newest `~/plo5-data/*/pass1.csv`. On each street where hero is still in with known cards and someone's cards weren't shown, `equity.vs_range` holds hero's equity (20,000 deals, standard error about 0.3 points) with known hands fixed and the rest from r50, `unseen` when more than 5 were capped, labeled `"unfiltered preflop range"`. 481 streets over 273 hands on the current caches; first run about 40 s for all six recordings, then answered from `cache/equity.jsonl`.
 
 ## Review UI (`/poker/review`) and storage
 
@@ -247,7 +248,7 @@ Python (OpenCV for decoding and matching, numpy, ocrmac), `plo-engine` Rust CLI 
 6. Single-table state machine (rake, side pots, uncalled bets, checks via card backs, chapter-marker flags) → hand histories; labeled 50-hand test set.
 7. Review queue for low-confidence reads (cleared answers feed back into the frame-reads cache and re-run the state machine).
 8. Multi-table (2, then 4).
-9. `plo-engine` additions (partial boards, dead cards, known hands, exact enumeration on all streets, JSON-lines CLI) + equity pass + all-in EV line. Done 2027-01-01 (§6) except equity against a range for unrevealed spots.
+9. `plo-engine` additions (partial boards, dead cards, known hands, exact enumeration on all streets, JSON-lines CLI) + equity pass + all-in EV line. Done 2027-01-01 (§6).
 10. Review UI with local `Range`-enabled video playback, `ffmpeg -c copy` clip extraction, and separate corrections/notes file.
 
 ## Resolved

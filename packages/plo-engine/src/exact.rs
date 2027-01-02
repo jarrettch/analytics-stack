@@ -32,6 +32,8 @@ pub enum EquityError {
     EmptyPot,
     /// The deck can't complete the board.
     DeckShort,
+    /// Opponents to deal from a range: 1 to `sim::MAX_RANGED`.
+    RangedCount(usize),
 }
 
 impl fmt::Display for EquityError {
@@ -43,6 +45,9 @@ impl fmt::Display for EquityError {
             EquityError::PotHand(i) => write!(f, "a pot names hand {i}, which isn't given"),
             EquityError::EmptyPot => write!(f, "a pot has no players"),
             EquityError::DeckShort => write!(f, "not enough cards left to complete the board"),
+            EquityError::RangedCount(n) => {
+                write!(f, "between 1 and {} opponents from a range, not {n}", crate::sim::MAX_RANGED)
+            }
         }
     }
 }

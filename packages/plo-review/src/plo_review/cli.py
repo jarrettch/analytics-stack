@@ -179,7 +179,11 @@ def _hands(args: argparse.Namespace) -> int:
     found = hands.build(rows)
     path = Path(args.out).expanduser() if args.out else reads.cache_dir().parent / "hands" / cache.name
     binary = None if args.no_equity else equity.find_engine()
-    annotate = (lambda rows: equity.annotate(rows, equity.engine(binary, reads.cache_dir() / "equity.jsonl"))) if binary else None
+    ranking = equity.find_ranking()
+    annotate = None
+    if binary:
+        run = equity.engine(binary, reads.cache_dir() / "equity.jsonl", ranking)
+        annotate = lambda rows: equity.annotate(rows, run, ranking and equity.ranking_name(ranking))
     rows = hands.write(found, video, path, annotate)
     for h in found:
         if args.all or h.problems:
@@ -192,6 +196,8 @@ def _hands(args: argparse.Namespace) -> int:
             f"all-in EV: {line['all_in_pots']} all-in pots; over {line['hands']} hands with a known result, "
             f"hero net {line['hero_net']:+.2f}, all-in EV {line['hero_ev_net']:+.2f}"
         )
+        if not ranking:
+            print("no equity against a range: set PLO_RANKING to the trainer's pass1.csv")
     elif not args.no_equity:
         print("no equity: build plo-engine's equity command (cargo build --release --bin equity) or set PLO_ENGINE")
     print(f"{len(found)} hands, {len(found) - len(whole)} partly off screen; {clean} of the other {len(whole)} reconcile -> {path}")

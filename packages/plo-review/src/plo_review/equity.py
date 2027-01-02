@@ -12,6 +12,12 @@ Two things per hand, both from hands as `hands.to_json` writes them:
   pot (main and side) on its own street, net of its share of the rake;
   uncalled bets never count.
 
+- **Equity against a range**, for the replayer only: on each street where
+  hero is still in and an opponent's cards weren't shown, hero's equity
+  with those opponents dealt from the top half of hands by the trainer's
+  pass-1 ranking (at most 5 of them). That's an unfiltered preflop range,
+  not what they'd hold after the betting, and it never goes into all-in EV.
+
 The engine is `plo-engine`'s `equity` binary (JSON lines). Answers are kept in
 a file beside the caches, so rebuilding hands doesn't redo them.
 """
@@ -28,6 +34,10 @@ from pathlib import Path
 import numpy as np
 
 HERO = 0
+RANGE = 0.5  # opponents whose cards weren't shown hold the top half of hands
+RANGE_LABEL = "unfiltered preflop range"
+MAX_RANGED = 5  # plo-engine deals at most this many from a range
+RANGE_TRIALS = 20_000
 STREETS = ("preflop", "flop", "turn", "river")
 BOARD_AT = {"preflop": 0, "flop": 3, "turn": 4, "river": 5}
 
@@ -44,11 +54,12 @@ def _money(cents: float) -> float:
 
 @dataclass
 class _Job:
-    kind: str  # "street" or "all_in"
+    kind: str  # "street", "range" or "all_in"
     request: dict
     street: str
     seats: list[int]  # the request's hands, in order
     pots: list[int] | None = None  # for all_in: indexes into the hand's pots
+    unseen: int = 0  # for range: opponents still in whose cards weren't shown
 
 
 def _cards(hand: dict, seat: int) -> list[str] | None:
@@ -96,9 +107,10 @@ def _levels(hand: dict) -> list[tuple[int, list[int]]] | None:
     return [(level, e) for level, _, e in pots]
 
 
-def _jobs(hand: dict) -> tuple[list[_Job], str | None]:
+def _jobs(hand: dict, ranking: str | None = None) -> tuple[list[_Job], str | None]:
     """The engine requests a hand needs, and why its all-in pots can't be
-    valued (None when they can, or it has none)."""
+    valued (None when they can, or it has none). `ranking` names the ranges'
+    source; without it there's no equity against a range."""
     jobs: list[_Job] = []
     board = [c for c in hand["board"] if c]
     folded = _folded(hand)
@@ -111,6 +123,19 @@ def _jobs(hand: dict) -> tuple[list[_Job], str | None]:
         if len(live) >= 2 and all(cards):
             request = {"hands": ["".join(c) for c in cards], "board": "".join(board[: BOARD_AT[street]])}
             jobs.append(_Job("street", request, street, live))
+        elif ranking and HERO in live and _cards(hand, HERO) and len(live) >= 2:
+            known = [s for s, c in zip(live, cards) if c]
+            unseen = len(live) - len(known)
+            request = {
+                "hands": ["".join(c) for c in cards if c],
+                "board": "".join(board[: BOARD_AT[street]]),
+                "ranged": min(unseen, MAX_RANGED),
+                "range": RANGE,
+                "trials": RANGE_TRIALS,
+                "seed": 1,
+                "ranking": ranking,
+            }
+            jobs.append(_Job("range", request, street, known, unseen=unseen))
 
     went = _all_in(hand)
     if not went or HERO in folded or HERO not in dealt:
@@ -183,6 +208,7 @@ def _paid_by_pot(hand: dict) -> list[float]:
 
 def _assemble(hand: dict, done: list[tuple[_Job, dict]], skipped: str | None) -> dict:
     by_street: dict[str, dict[str, float]] = {}
+    vs_range: dict[str, dict] = {}
     all_in: list[dict] = []
     errors = [f"{job.street}: {a['error']}" for job, a in done if "error" in a]
     paid_by_pot = _paid_by_pot(hand) if any(job.kind == "all_in" for job, _ in done) else []
@@ -192,6 +218,16 @@ def _assemble(hand: dict, done: list[tuple[_Job, dict]], skipped: str | None) ->
         if "error" in answer:
             if job.kind == "all_in":
                 ev = None
+            continue
+        if job.kind == "range":
+            unseen = job.unseen
+            vs_range[job.street] = {
+                "hero": round(answer["known"][0], 4),
+                "std_error": round(answer["std_error"][0], 4),
+                "known": {str(s): round(v, 4) for s, v in zip(job.seats[1:], answer["known"][1:])},
+                "ranged": job.request["ranged"],
+                **({"unseen": unseen} if unseen > job.request["ranged"] else {}),
+            }
             continue
         if job.kind == "street":
             by_street[job.street] = {str(s): round(v, 4) for s, v in zip(job.seats, answer["shares"][0])}
@@ -213,6 +249,8 @@ def _assemble(hand: dict, done: list[tuple[_Job, dict]], skipped: str | None) ->
             if ev is not None:
                 ev += equity * paid - won
     out: dict = {"by_street": by_street, "all_in": all_in, "hero_ev_net": None if ev is None else _money(ev)}
+    if vs_range:
+        out["vs_range"] = {"range": f"r{round(RANGE * 100)}", "label": RANGE_LABEL, "by_street": vs_range}
     if skipped:
         out["all_in_skipped"] = skipped
     if errors:
@@ -220,9 +258,11 @@ def _assemble(hand: dict, done: list[tuple[_Job, dict]], skipped: str | None) ->
     return out
 
 
-def annotate(hands: list[dict], engine: Engine) -> None:
-    """Adds `equity` to each hand (a dict as `hands.to_json` gives it)."""
-    planned = [(h, *_jobs(h)) for h in hands]
+def annotate(hands: list[dict], engine: Engine, ranking: str | None = None) -> None:
+    """Adds `equity` to each hand (a dict as `hands.to_json` gives it).
+    `ranking` names the ranges' source (see `engine`); without it, no equity
+    against a range."""
+    planned = [(h, *_jobs(h, ranking)) for h in hands]
     answers = iter(engine([j.request for _, jobs, _ in planned for j in jobs]))
     for hand, jobs, skipped in planned:
         hand["equity"] = _assemble(hand, [(j, next(answers)) for j in jobs], skipped)
@@ -252,13 +292,27 @@ def find_engine() -> Path | None:
     return built if built.exists() else None
 
 
+def find_ranking() -> Path | None:
+    """`$PLO_RANKING`, or the newest trainer dataset's pass-1 CSV."""
+    if env := os.environ.get("PLO_RANKING"):
+        return Path(env)
+    found = sorted(Path.home().glob("plo5-data/*/pass1.csv"))
+    return found[-1] if found else None
+
+
+def ranking_name(path: Path) -> str:
+    """What the answers from a ranking are remembered under: its dataset folder and name."""
+    return f"{path.parent.name}/{path.name}"
+
+
 def _key(request: dict) -> str:
     return json.dumps(request, sort_keys=True, separators=(",", ":"))
 
 
-def engine(binary: Path, memo: Path | None = None) -> Engine:
+def engine(binary: Path, memo: Path | None = None, ranking: Path | None = None) -> Engine:
     """Runs `binary` once per batch, skipping requests already answered in
-    `memo` (a JSON-lines file it adds to)."""
+    `memo` (a JSON-lines file it adds to). `ranking` is the pass-1 CSV that
+    range requests are cut from."""
     known: dict[str, dict] = {}
     if memo and memo.exists():
         for line in memo.read_text().splitlines():
@@ -269,7 +323,8 @@ def engine(binary: Path, memo: Path | None = None) -> Engine:
         todo = list(dict.fromkeys(k for r in requests if (k := _key(r)) not in known))
         if todo:
             lines = "".join(json.dumps({"id": i, **json.loads(k)}) + "\n" for i, k in enumerate(todo))
-            done = subprocess.run([str(binary)], input=lines, capture_output=True, text=True, check=True)
+            args = [str(binary), *(["--ranking", str(ranking)] if ranking else [])]
+            done = subprocess.run(args, input=lines, capture_output=True, text=True, check=True)
             answers = [json.loads(line) for line in done.stdout.splitlines()]
             if len(answers) != len(todo):
                 raise RuntimeError(f"{binary}: {len(todo)} requests, {len(answers)} answers\n{done.stderr}")
