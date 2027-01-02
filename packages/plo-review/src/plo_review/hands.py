@@ -40,6 +40,7 @@ MIN_AGREEMENT = 0.66  # two of three votes (stored rounded); a lone vote among u
 CHIP_LABELS = ("CALL", "BET", "RAISE", "ALL-IN")
 STREETS = {0: "preflop", 3: "flop", 4: "turn", 5: "river"}
 SAME_NAME = 0.8  # difflib ratio from which two name reads are one player
+SAME_SHARE = 0.1  # two slots whose shares of a card are this close read it equally
 
 
 @dataclass(frozen=True)
@@ -109,6 +110,7 @@ class Hand:
     won: dict[int, int] = field(default_factory=dict)
     returned: dict[int, int] = field(default_factory=dict)  # uncalled bet
     rake: int | None = None
+    resolved: list[str] = field(default_factory=list)  # cards changed so none is in two places
     incomplete: bool = False  # part of it wasn't on screen
     covered: bool = False  # some seats were under the HANDS panel; their actions are inferred
     problems: list[str] = field(default_factory=list)
@@ -367,20 +369,26 @@ def _value_at(changes: list[Change], roi: str, t: float) -> str | None:
     return value
 
 
-def _longest(changes: list[Change], roi: str, end: float) -> str | None:
-    """The card shown longest in a slot, so a brief wrong read (the win
-    animation's tint) doesn't count."""
+def _held(changes: list[Change], roi: str, end: float) -> Counter[str]:
+    """How long each value was shown in a region (dimmed marks dropped)."""
     held: Counter[str] = Counter()
     own = [c for c in changes if c.roi == roi and c.t < end]
     for i, c in enumerate(own):
         if c.value != "none":
             held[c.value.rstrip("~")] += (own[i + 1].t if i + 1 < len(own) else end) - c.t
+    return held
+
+
+def _longest(changes: list[Change], roi: str, end: float) -> str | None:
+    """The value shown longest in a region, so a brief wrong read (the win
+    animation's tint) doesn't count."""
+    held = _held(changes, roi, end)
     return held.most_common(1)[0][0] if held else None
 
 
-def _shown_cards(during: list[Change], seat: int, end: float) -> list[str | None]:
-    """A seat's showdown cards, slot by slot: each the card read there longest,
-    so a slot unread in one frame is filled from another."""
+def _shown_held(during: list[Change], seat: int, end: float) -> list[Counter[str]]:
+    """How long each card was read in each of a seat's five showdown slots, so
+    a slot unread in one frame is filled from another."""
     own = [c for c in during if c.roi == f"seat{seat}.shown"]
     held: list[Counter[str]] = [Counter() for _ in range(5)]
     for i, c in enumerate(own):
@@ -390,7 +398,49 @@ def _shown_cards(during: list[Change], seat: int, end: float) -> list[str | None
         for slot, card in enumerate(c.value.split()[:5]):
             if card != "??":
                 held[slot][card] += span
-    return [h.most_common(1)[0][0] if h else None for h in held]
+    return held
+
+
+def _one_deck(slots: dict[tuple, Counter[str]]) -> tuple[dict[tuple, str | None], list[str]]:
+    """Each slot's card, with no card in two slots: one deck per hand.
+
+    Each slot takes the card read there longest. Where two slots have the same
+    card, it stays with the slot where it was read for more of the time, and
+    the other takes its next-longest read that's still free, or none (2026-12-12
+    18-06-26 at 315 s: a dimmed 10s read as the 10d another player showed).
+    Where both read it about as long and neither read anything else, nothing
+    says which is wrong: both stay, and the hand is flagged.
+    Returns the cards and what was changed."""
+    ranked = {k: [c for c, _ in held.most_common()] for k, held in slots.items()}
+    share = {k: {c: v / sum(held.values()) for c, v in held.items()} for k, held in slots.items() if held}
+    chosen = {k: (r[0] if r else None) for k, r in ranked.items()}
+    changed: list[str] = []
+    undecided: set[str] = set()
+    for _ in range(len(slots)):
+        by_card: dict[str, list[tuple]] = defaultdict(list)
+        for k, c in chosen.items():
+            if c:
+                by_card[c].append(k)
+        clash = next(((c, ks) for c, ks in by_card.items() if len(ks) > 1 and c not in undecided), None)
+        if clash is None:
+            break
+        card, keys = clash
+        keys.sort(key=lambda k: -share[k][card])
+        keeper = keys[0]
+        if share[keys[1]][card] > share[keeper][card] - SAME_SHARE and all(len(ranked[k]) == 1 for k in keys):
+            undecided.add(card)
+            continue
+        for k in keys:
+            if k == keeper:
+                continue
+            taken = {c for kk, c in chosen.items() if kk != k and c}
+            chosen[k] = next((c for c in ranked[k] if c != card and c not in taken), None)
+            changed.append(f"{_slot_name(k)}: {card} -> {chosen[k] or 'unread'} ({card} kept by {_slot_name(keeper)})")
+    return chosen, changed
+
+
+def _slot_name(key: tuple) -> str:
+    return f"hero card {key[1] + 1}" if key[0] == "hero" else f"board card {key[1] + 1}" if key[0] == "board" else f"seat {key[1]} card {key[2] + 1}"
 
 
 def _opening_stack(line: Timeline, seat: int, start: float, opened: float, end: float, blind: int) -> int | None:
@@ -694,18 +744,24 @@ def rebuild(line: Timeline, start: float, end: float, after: dict[int, int] | No
             hand.stack_start[s] = after[s] + play.total[s] - hand.returned.get(s, 0)
             hand.stack_end[s] = after[s]
 
-    hand.hero_cards = [_longest(during, f"hero{i}", end) for i in range(5)]
-    board = [_longest(during, f"board{i}", end) for i in range(5)]
+    # Cards are turned over as the hand ends, which can be after the next hand's
+    # start (placed START_MARGIN before its first sign): 2026-12-25 14-11-22 at
+    # 564.9 s, every hand revealed after the pot was paid.
+    shown_during = [c for c in line.changes if opened <= c.t < end + START_MARGIN and c.roi.endswith(".shown")]
+    slots: dict[tuple, Counter[str]] = {("hero", i): _held(during, f"hero{i}", end) for i in range(5)}
+    slots |= {("board", i): _held(during, f"board{i}", end) for i in range(5)}
+    for s in order:
+        if s != HERO:
+            slots |= {("shown", s, i): h for i, h in enumerate(_shown_held(shown_during, s, end + START_MARGIN))}
+    chosen, hand.resolved = _one_deck(slots)
+    hand.hero_cards = [chosen["hero", i] for i in range(5)]
+    board = [chosen["board", i] for i in range(5)]
     while board and board[-1] is None:
         board.pop()
     # A player can pay to see the cards that would have come after everyone else
     # folded (2026-12-25 14-11-22 at 563 s). They're shown faded on the board.
     hand.board, hand.rabbit = board[:dealt], board[dealt:]
-    # Cards are turned over as the hand ends, which can be after the next hand's
-    # start (placed START_MARGIN before its first sign): 2026-12-25 14-11-22 at
-    # 564.9 s, every hand revealed after the pot was paid.
-    shown_during = [c for c in line.changes if opened <= c.t < end + START_MARGIN and c.roi.endswith(".shown")]
-    hand.shown = {s: cs for s in order if s != HERO and any(cs := _shown_cards(shown_during, s, end + START_MARGIN))}
+    hand.shown = {s: cs for s in order if s != HERO and any(cs := [chosen["shown", s, i] for i in range(5)])}
     hand.names = {s: n for s in order if (n := _longest(line.changes_for(start, end, f"seat{s}.name"), f"seat{s}.name", end))}
     _check(hand, pots_shown, totals)
     return hand
@@ -877,7 +933,7 @@ def _check(hand: Hand, pots_shown: list[tuple[float, int]], totals: list[int]) -
         hand.problems.append("board card missing")
     if len(hand.board) not in STREETS:
         hand.problems.append(f"{len(hand.board)} board cards")
-    cards = [c for c in hand.hero_cards + hand.board + [c for cs in hand.shown.values() for c in cs] if c]
+    cards = [c for c in hand.hero_cards + hand.board + hand.rabbit + [c for cs in hand.shown.values() for c in cs] if c]
     if len(set(cards)) < len(cards):
         hand.problems.append("the same card twice")
 
@@ -970,7 +1026,7 @@ def to_json(hand: Hand, video: str) -> dict:
         "uncalled": {str(s): money(v) for s, v in hand.returned.items()},
         "rake": money(hand.rake),
         "result": {"hero_net": money(hand.hero_net)},
-        "flags": {"incomplete": hand.incomplete, "covered": hand.covered, "low_confidence": bool(hand.problems), "problems": hand.problems},
+        "flags": {"incomplete": hand.incomplete, "covered": hand.covered, "cards_resolved": hand.resolved, "low_confidence": bool(hand.problems), "problems": hand.problems},
     }
 
 
