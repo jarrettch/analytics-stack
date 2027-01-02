@@ -183,3 +183,44 @@ def test_an_eight_is_not_a_rival_to_a_ten():
     canvas[y + 2 : y + 32, x + 1 : x + 25] = ten[..., None]
     read = cards.read_card(canvas, BOARD_RANKS[0], cards.RankTemplates({"T": ten, "8": zero, "7": other}))
     assert read.rank == "T" and read.runner_up == "7" and read.confident
+
+
+def _shown_fan(canvas, box, hand, dim=1.0) -> None:
+    """Five cards fanned left to right as at a showdown, each later card over
+    the one before, its glyph scaled and tilted as SHOWN_SLOTS expects."""
+    x, y, _, _ = box
+    for (dx, variants), card in zip(cards.SHOWN_SLOTS, hand.split(), strict=True):
+        scale, angle = variants[0]
+        face = np.full((90, 64, 3), BACKGROUNDS[card[1]], np.uint8)
+        face[4 : 4 + GLYPH_H, 4 : 4 + GLYPH_W] = _glyph(card[0], BACKGROUNDS[card[1]])
+        face = cv2.resize(face, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        h, w = face.shape[:2]
+        m = cv2.getRotationMatrix2D((3 + GLYPH_W * scale / 2, 3 + GLYPH_H * scale / 2), angle, 1.0)
+        face = cv2.warpAffine(face, m, (w, h), borderMode=cv2.BORDER_REPLICATE)
+        face = np.clip(face.astype(np.float32) * dim, 0, 255).astype(np.uint8)
+        canvas[y + 2 : y + 2 + h, x + dx + 2 : x + dx + 2 + w] = face
+
+
+@pytest.mark.parametrize("hand", ["As Kd Qc Th 2s", "Tc 9h 9d 5c 4s", "Kh Kc 7d 6s 3h"])
+def test_reads_a_hand_shown_at_showdown(templates, hand):
+    from plo_review import seatmap
+
+    box = seatmap.load("8max").seats[6].shown_cards
+    canvas = _canvas()
+    _shown_fan(canvas, box, hand)
+    reads = cards.read_shown(canvas, box, templates)
+    # Scores, not margins: OpenCV's font draws 5 and 8 alike at this size (margin
+    # 0.05); on footage all 22 shown 5s read with a clear margin.
+    assert [r.card for r in reads] == hand.split() and all(r.score >= cards.MIN_SCORE for r in reads)
+
+
+def test_no_hand_shown_reads_nothing(templates):
+    from plo_review import seatmap
+
+    seat = seatmap.load("8max").seats[6]
+    canvas = _canvas()
+    x, y, w, h = seat.card_backs
+    canvas[y : y + h, x : x + w] = (60, 40, 120)  # card backs: a plain pattern, no glyph
+    cv2.rectangle(canvas, (x + 3, y + 3), (x + w - 3, y + h - 3), (90, 70, 160), 2)
+    assert sum(r is not None and r.confident for r in cards.read_shown(canvas, seat.shown_cards, templates)) < 3
+

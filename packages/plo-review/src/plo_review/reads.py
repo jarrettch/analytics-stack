@@ -107,6 +107,21 @@ def _amount(box: Box, kind: str, side: str, ocr: numbers.Ocr) -> Reader:
     return value
 
 
+SHOWN_MIN = 3  # cards read before a showdown hand counts as shown (backs read none)
+
+
+def _shown(read: Callable[[np.ndarray], list[cards.CardRead | None]]) -> Reader:
+    """A hand shown at a showdown as "As Kd Qc 3h ??" ("??" unread), or "none"."""
+
+    def value(canvas: np.ndarray) -> str | None:
+        got = [r.card if r and r.confident else None for r in read(canvas)]
+        if sum(c is not None for c in got) < SHOWN_MIN:
+            return "none"
+        return " ".join(c or "??" for c in got)
+
+    return value
+
+
 def regions(seat_map: SeatMap, templates: dict, ocr: numbers.Ocr) -> dict[str, tuple[Box, Reader]]:
     """Every region the state machine needs: (box watched for changes, reader).
 
@@ -129,6 +144,8 @@ def regions(seat_map: SeatMap, templates: dict, ocr: numbers.Ocr) -> dict[str, t
         out[p + "action"] = (seat.action, lambda c, b=seat.action: text.read_action(c, b, ocr) or "none")
         out[p + "backs"] = (seat.card_backs, _template_present(templates["backs"], seat.card_backs, BACKS_SCORE))
         out[p + "button"] = (seat.dealer_button, _template_present(templates["button"], seat.dealer_button, BUTTON_SCORE))
+        if seat.index:
+            out[p + "shown"] = (seat.shown_cards, _shown(lambda c, b=seat.shown_cards: cards.read_shown(c, b, ranks)))
     return out
 
 

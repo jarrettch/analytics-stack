@@ -636,3 +636,33 @@ def test_call_made_while_the_table_was_off_screen():
     assert h.incomplete and h.problems == []
     assert _acts(h, "flop") == [(2, "BET", 0.40), (3, "CALL", 0.40)] and h.actions[-1].inferred
     assert (h.won, h.rake) == ({2: 108}, 5)
+
+
+def test_cards_shown_at_showdown_fill_in_from_each_read():
+    c = Cache([10, 20, 30, 40])
+    _simple(c)
+    c.chips(28, 0, 0.80, "CALL")
+    c.board(30, "9h")
+    c.board(32, "2c")
+    c.put(34, "seat2.shown", "Ah ?? Qd Jc 4s")  # one slot unread at first
+    c.put(34.6, "seat2.shown", "Ah Kh Qd Jc 4s")
+    c.pay(36, 2, 3.27)
+    c.put(37, "seat2.shown", "none")
+    c.deal(40)
+    h = c.hands()[0]
+    assert h.shown == {2: ["Ah", "Kh", "Qd", "Jc", "4s"]}
+    assert hands.to_json(h, "x.mov")["showdown"] == {"2": ["Ah", "Kh", "Qd", "Jc", "4s"]}
+
+
+def test_rabbit_hunt_cards_are_not_the_board():
+    """2026-12-25 14-11-22 at 561 s: everyone folds to a flop bet, then the turn
+    and river are shown faded for whoever pays to see them."""
+    c = Cache([10, 20, 30, 40])
+    _simple(c)
+    c.label(28, 0, "FOLD")
+    c.pay(30, 2, 1.60)
+    c.board(32, "9h~")
+    c.board(32.1, "2c~")
+    c.deal(36)
+    h = c.hands()[0]
+    assert (h.board, h.rabbit, h.problems) == (["Ts", "5d", "3c"], ["9h", "2c"], [])
