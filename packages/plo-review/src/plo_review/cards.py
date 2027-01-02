@@ -12,6 +12,7 @@ one. Hue survives the dimming, so suits do too.
 
 The hero's cards are fanned: each is tilted by a fixed angle (HERO_ANGLES,
 measured on footage), so they're matched with templates rotated to that angle.
+Cards shown at a showdown are a smaller fan above the player's plate (SHOWN_SLOTS).
 """
 
 from __future__ import annotations
@@ -47,6 +48,18 @@ WIDE_MARGIN = 0.15
 # flat empty slots <= 0.01 (2026-12-18).
 MIN_CONTRAST = 0.15
 MIN_MARGIN = 0.08  # best minus runner-up rank score; below it the read is unsure
+# Cards shown at a showdown, left to right: x offset into the seat's
+# `shown_cards` box, then the (template scale, tilt) to try, best match kept.
+# Measured on 61 hands shown in 2026-12-25 14-11-22. The first card leans most
+# and varies most (winning cards are raised and turned a little).
+SHOWN_SLOTS = (
+    (0, ((0.7, 12), (0.75, 12), (0.75, 16), (0.7, 8))),
+    (21, ((0.8, 4),)),
+    (42, ((0.8, 0),)),
+    (63, ((0.8, -4),)),
+    (84, ((0.8, -8),)),
+)
+SHOWN_SEARCH = (-6, -12, 34, 50)  # x, y, w, h of each slot's window, from its offset
 DIM_GLYPH_V = 120  # median glyph brightness (HSV V): dimmed 75-90, lit >=150 (2026-12-18)
 
 
@@ -76,13 +89,16 @@ class RankTemplates:
     """The 13 rank glyphs, upright and at any angle asked for (rotated once, kept)."""
 
     def __init__(self, upright: dict[str, np.ndarray]):
-        self._by_angle = {0.0: upright}
+        self._by_angle = {(0.0, 1.0): upright}
 
-    def at(self, angle: float) -> dict[str, np.ndarray]:
-        angle = float(angle)
-        if angle not in self._by_angle:
-            self._by_angle[angle] = {rank: rotate(t, angle) for rank, t in self._by_angle[0.0].items()}
-        return self._by_angle[angle]
+    def at(self, angle: float, scale: float = 1.0) -> dict[str, np.ndarray]:
+        key = (float(angle), float(scale))
+        if key not in self._by_angle:
+            upright = self._by_angle[0.0, 1.0]
+            if scale != 1.0:
+                upright = {r: cv2.resize(t, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) for r, t in upright.items()}
+            self._by_angle[key] = {rank: rotate(t, angle) for rank, t in upright.items()}
+        return self._by_angle[key]
 
 
 def load_templates() -> RankTemplates:
@@ -142,11 +158,39 @@ def read_card(
     """The card whose rank sits in or near `box`, or None if no card is there."""
     x, y, w, h = box
     sx, sy = search
+    return _read_window(canvas, (x - sx, y - sy, x + w + sx, y + h + sy), templates.at(angle), (x, x + w))
+
+
+def read_shown(canvas: np.ndarray, box: Box, templates: RankTemplates) -> list[CardRead | None]:
+    """The five cards a player shows at a showdown, in a seat's `shown_cards` box."""
+    x, y, _, _ = box
+    wx, wy, ww, wh = SHOWN_SEARCH
+    out = []
+    for dx, variants in SHOWN_SLOTS:
+        window = (x + dx + wx, y + wy, x + dx + wx + ww, y + wy + wh)
+        reads = [
+            r for scale, angle in variants if (r := _read_window(canvas, window, templates.at(angle, scale), inside_ink=True))
+        ]
+        out.append(max(reads, key=lambda r: r.score, default=None))
+    return out
+
+
+def _read_window(
+    canvas: np.ndarray,
+    window: Box,
+    glyphs: dict[str, np.ndarray],
+    columns: tuple[int, int] | None = None,
+    inside_ink: bool = False,
+) -> CardRead | None:
+    """The best rank glyph in a window (x0, y0, x1, y1), with its suit. `columns`:
+    the glyph's centre must fall between them. `inside_ink`: take the suit only
+    from columns the glyph spans, as on a narrow strip of a shown card the box
+    around a wide glyph reaches the card before it (a dimmed 10s beside Jd read
+    as a diamond, 2026-12-12 18-06-26 at 315 s)."""
     fh, fw = canvas.shape[:2]
-    x0, y0, x1, y1 = max(x - sx, 0), max(y - sy, 0), min(x + w + sx, fw), min(y + h + sy, fh)
+    x0, y0, x1, y1 = max(window[0], 0), max(window[1], 0), min(window[2], fw), min(window[3], fh)
     grey = cv2.cvtColor(canvas[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY)
     scored = []
-    glyphs = templates.at(angle)
     for rank, t in glyphs.items():
         th, tw = t.shape
         if th > grey.shape[0] or tw > grey.shape[1]:
@@ -156,8 +200,9 @@ def read_card(
         # hero glyphs centre 12-21 px in), so an empty slot can't take its
         # neighbour's rank. At HERO_SEARCH a neighbour's whole glyph doesn't fit
         # in the window anyway; this keeps it so if the slack ever grows.
-        centres = x0 + np.arange(result.shape[1]) + tw / 2
-        result[:, (centres < x) | (centres >= x + w)] = -1.0
+        if columns:
+            centres = x0 + np.arange(result.shape[1]) + tw / 2
+            result[:, (centres < columns[0]) | (centres >= columns[1])] = -1.0
         _, score, _, loc = cv2.minMaxLoc(result)
         scored.append((score, rank, loc))
     scored.sort(reverse=True)
@@ -181,7 +226,13 @@ def read_card(
     glyph = (t > (int(t.min()) + int(t.max())) // 2).ravel()
     # Only pixels inside the matched glyph's box: on the fanned hero cards that
     # stays on this card's uncovered strip, so the next card's colour doesn't count.
-    background = hsv[~glyph]
+    if inside_ink:
+        ink = np.flatnonzero((t > (int(t.min()) + int(t.max())) // 2).any(axis=0))
+        inside = np.zeros(t.shape, bool)
+        inside[:, ink[0] : ink[-1] + 1] = True
+        background = hsv[~glyph & inside.ravel()]
+    else:
+        background = hsv[~glyph]
     glyph_v = float(np.median(hsv[glyph, 2]))
     return CardRead(
         rank=rank,

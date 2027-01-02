@@ -101,7 +101,9 @@ class Hand:
     stack_start: dict[int, int] = field(default_factory=dict)
     stack_end: dict[int, int] = field(default_factory=dict)
     hero_cards: list[str | None] = field(default_factory=list)
+    shown: dict[int, list[str | None]] = field(default_factory=dict)  # opponents' cards at a showdown
     board: list[str | None] = field(default_factory=list)
+    rabbit: list[str | None] = field(default_factory=list)  # cards turned after the hand was won, not dealt in it
     actions: list[Action] = field(default_factory=list)
     pots: list[Pot] = field(default_factory=list)
     won: dict[int, int] = field(default_factory=dict)
@@ -376,6 +378,21 @@ def _longest(changes: list[Change], roi: str, end: float) -> str | None:
     return held.most_common(1)[0][0] if held else None
 
 
+def _shown_cards(during: list[Change], seat: int, end: float) -> list[str | None]:
+    """A seat's showdown cards, slot by slot: each the card read there longest,
+    so a slot unread in one frame is filled from another."""
+    own = [c for c in during if c.roi == f"seat{seat}.shown"]
+    held: list[Counter[str]] = [Counter() for _ in range(5)]
+    for i, c in enumerate(own):
+        if c.value == "none":
+            continue
+        span = (own[i + 1].t if i + 1 < len(own) else end) - c.t
+        for slot, card in enumerate(c.value.split()[:5]):
+            if card != "??":
+                held[slot][card] += span
+    return [h.most_common(1)[0][0] if h else None for h in held]
+
+
 def _opening_stack(line: Timeline, seat: int, start: float, opened: float, end: float, blind: int) -> int | None:
     """What a seat had before its ante and blind.
 
@@ -598,6 +615,7 @@ def rebuild(line: Timeline, start: float, end: float, after: dict[int, int] | No
     recalibrated: set[int] = set()
     pots_shown: list[tuple[float, int]] = []
     board_seen = 0
+    dealt = 0  # board cards dealt while two or more were in
     for c in during:
         kind = c.roi.split(".")[-1]
         if c.t < opened and c.roi != "pot":
@@ -616,6 +634,8 @@ def rebuild(line: Timeline, start: float, end: float, after: dict[int, int] | No
             count_now = i + 1 if i >= 3 else 3
             if c.value != "none" and count_now > board_seen:
                 board_seen = count_now
+                if len(play.live) > 1:
+                    dealt = count_now
                 for s in _called_unseen(play, during, c.t):
                     amount = min(play.owes(s), now[s])
                     now[s] -= amount
@@ -675,9 +695,17 @@ def rebuild(line: Timeline, start: float, end: float, after: dict[int, int] | No
             hand.stack_end[s] = after[s]
 
     hand.hero_cards = [_longest(during, f"hero{i}", end) for i in range(5)]
-    hand.board = [_longest(during, f"board{i}", end) for i in range(5)]
-    while hand.board and hand.board[-1] is None:
-        hand.board.pop()
+    board = [_longest(during, f"board{i}", end) for i in range(5)]
+    while board and board[-1] is None:
+        board.pop()
+    # A player can pay to see the cards that would have come after everyone else
+    # folded (2026-12-25 14-11-22 at 563 s). They're shown faded on the board.
+    hand.board, hand.rabbit = board[:dealt], board[dealt:]
+    # Cards are turned over as the hand ends, which can be after the next hand's
+    # start (placed START_MARGIN before its first sign): 2026-12-25 14-11-22 at
+    # 564.9 s, every hand revealed after the pot was paid.
+    shown_during = [c for c in line.changes if opened <= c.t < end + START_MARGIN and c.roi.endswith(".shown")]
+    hand.shown = {s: cs for s in order if s != HERO and any(cs := _shown_cards(shown_during, s, end + START_MARGIN))}
     hand.names = {s: n for s in order if (n := _longest(line.changes_for(start, end, f"seat{s}.name"), f"seat{s}.name", end))}
     _check(hand, pots_shown, totals)
     return hand
@@ -849,7 +877,7 @@ def _check(hand: Hand, pots_shown: list[tuple[float, int]], totals: list[int]) -
         hand.problems.append("board card missing")
     if len(hand.board) not in STREETS:
         hand.problems.append(f"{len(hand.board)} board cards")
-    cards = [c for c in hand.hero_cards + hand.board if c]
+    cards = [c for c in hand.hero_cards + hand.board + [c for cs in hand.shown.values() for c in cs] if c]
     if len(set(cards)) < len(cards):
         hand.problems.append("the same card twice")
 
@@ -921,7 +949,9 @@ def to_json(hand: Hand, video: str) -> dict:
             for s, v in sorted(hand.stack_start.items())
         ],
         "hero": {"seat": HERO, "cards": hand.hero_cards},
+        "showdown": {str(s): cs for s, cs in hand.shown.items()},
         "board": hand.board,
+        "rabbit_hunt": hand.rabbit,
         "actions": [
             {
                 "street": a.street,
@@ -966,6 +996,8 @@ def summary(hand: Hand) -> str:
     head = f"{int(hand.start // 60)}:{hand.start % 60:04.1f} {hand.table} {' '.join(c or '??' for c in hand.hero_cards)}"
     lines = [f"{head} | board {' '.join(c or '??' for c in hand.board) or '-'} | hero {net}" + (" | incomplete" if hand.incomplete else "") + (" | seats covered" if hand.covered else "")]
     lines += [f"  {street}: {', '.join(acts)}" for street, acts in by_street.items()]
+    for s, cs in hand.shown.items():
+        lines.append(f"  shows: {hand.names.get(s, f'seat {s}')} {' '.join(c or '??' for c in cs)}")
     paid = ", ".join(f"{'Hero' if s == HERO else hand.names.get(s, s)} {v / 100:.2f}" for s, v in hand.won.items())
     lines.append(f"  paid: {paid or '-'}" + (f", rake {hand.rake / 100:.2f}" if hand.rake is not None else ""))
     lines += [f"  ! {p}" for p in hand.problems]

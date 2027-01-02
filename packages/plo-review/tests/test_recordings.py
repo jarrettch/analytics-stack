@@ -15,6 +15,8 @@ CHIPS = ("BET", "CALL", "RAISE")
 
 def _cases():
     for path in sorted(EXPECTED.glob("*.json")) if EXPECTED.is_dir() else []:
+        if path.name.endswith(".showdowns.json"):
+            continue
         cache = reads.cache_dir() / f"{path.stem}.jsonl"
         for want in json.loads(path.read_text())["hands"]:
             yield pytest.param(cache, want, id=f"{path.stem} {want['table']} {want['start']}")
@@ -66,3 +68,34 @@ def test_hand_matches_what_was_checked_by_eye(cache, want):
     if "rake" in want:
         assert h.rake == round(want["rake"] * 100)
     assert h.hero_net == round(want["hero_net"] * 100)
+
+
+SHOWDOWNS = sorted(EXPECTED.glob("*.showdowns.json")) if EXPECTED.is_dir() else []
+SHOWN_READ = 0.9  # share of shown cards that must be read; none may be wrong
+
+
+@pytest.mark.skipif(not SHOWDOWNS, reason="no showdowns checked by eye beside the caches")
+@pytest.mark.parametrize("path", SHOWDOWNS, ids=lambda p: p.name)
+def test_showdown_cards_match_what_was_read_by_eye(path):
+    cache = reads.cache_dir() / f"{path.name.removesuffix('.showdowns.json')}.jsonl"
+    if not cache.exists():
+        pytest.skip(f"no cache {cache.name}")
+    built = _hands(cache)
+    read = wrong = total = 0
+    problems = []
+    for want in json.loads(path.read_text()):
+        # Listed by start; a hand found to start earlier contains that time.
+        found = [h for h in built if h.table == want["table"] and h.start <= want["start_ts"] + 1.0 < h.end + 1.0]
+        assert found, f"no hand at {want['table']} {want['start_ts']}"
+        h = max(found, key=lambda h: h.start)
+        for seat, cards in want["showdown"].items():
+            got = h.shown.get(int(seat), [None] * 5)
+            for slot, (w, g) in enumerate(zip(cards, got, strict=True)):
+                total += 1
+                if g is not None:
+                    read += 1
+                    if g != w:
+                        wrong += 1
+                        problems.append(f"{want['table']} {want['start_ts']} seat {seat} slot {slot}: {g} not {w}")
+    assert not wrong, problems
+    assert read >= SHOWN_READ * total, f"read {read} of {total}"
