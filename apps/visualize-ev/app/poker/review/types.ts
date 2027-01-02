@@ -1,0 +1,86 @@
+/** A hand as `plo-review hands` writes it (see `plo_review/hands.py`'s `to_json` and `equity.py`). Money is in dollars. */
+
+export type Street = "preflop" | "flop" | "turn" | "river";
+export const STREETS: Street[] = ["preflop", "flop", "turn", "river"];
+export const BOARD_AT: Record<Street, number> = { preflop: 0, flop: 3, turn: 4, river: 5 };
+
+export type Action = {
+  street: Street;
+  seat: number;
+  type: string;
+  amount: number;
+  to_amount: number;
+  all_in: boolean;
+  ts: number;
+  inferred: boolean;
+};
+
+export type AllInPot = {
+  street: Street;
+  pot: number;
+  equity: Record<string, number>;
+  hero_won: number;
+  hero_ev: number;
+};
+
+export type RangeStreet = {
+  hero: number;
+  std_error: number;
+  known: Record<string, number>;
+  ranged: number;
+  unseen?: number;
+};
+
+export type Equity = {
+  by_street: Partial<Record<Street, Record<string, number>>>;
+  all_in: AllInPot[];
+  hero_ev_net: number | null;
+  vs_range?: { range: string; label: string; by_street: Partial<Record<Street, RangeStreet>> };
+  all_in_skipped?: string;
+  errors?: string[];
+};
+
+export type Hand = {
+  session_id: string;
+  table_name: string;
+  table_size: string;
+  game_type: string;
+  start_ts: number;
+  end_ts: number;
+  video_file: string;
+  stakes: number[];
+  ante: number;
+  button_seat: number | null;
+  seats: { seat: number; name: string | null; stack_start: number | null; stack_end: number | null }[];
+  hero: { seat: number; cards: (string | null)[] };
+  showdown: Record<string, (string | null)[]>;
+  board: (string | null)[];
+  rabbit_hunt: (string | null)[];
+  actions: Action[];
+  pots: { amount: number; eligible_seats: number[]; winners: number[] }[];
+  won: Record<string, number>;
+  uncalled: Record<string, number>;
+  rake: number;
+  result: { hero_net: number | null };
+  flags: {
+    incomplete: boolean;
+    covered: boolean;
+    cards_resolved: string[];
+    low_confidence: boolean;
+    problems: string[];
+  };
+  equity?: Equity;
+};
+
+export type SessionSummary = {
+  id: string;
+  hands: number;
+  flagged: number;
+  incomplete: number;
+  tables: number;
+  stakes: string[];
+  heroNet: number;
+  heroEvNet: number | null;
+  allInPots: number;
+  video: string | null;
+};

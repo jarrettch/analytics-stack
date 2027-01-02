@@ -15,6 +15,10 @@
       "outputs": [
         ".next/**",
         "!.next/cache/**"
+      ],
+      "env": [
+        "PLO_REVIEW_DIR",
+        "PLO_REVIEW_VIDEO_DIRS"
       ]
     },
     "lint": {

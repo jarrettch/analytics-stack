@@ -1,0 +1,157 @@
+"use client";
+
+import { useMemo, useRef, useState } from "react";
+
+import { clock, money, signedClass } from "../format";
+import type { Hand } from "../types";
+import { Cards, HandView } from "./HandView";
+import { SessionChart } from "./SessionChart";
+
+type Filter = "all" | "flagged" | "all-ins" | "folds" | "low" | "won" | "lost";
+
+const FILTERS: { key: Filter; label: string; title: string }[] = [
+  { key: "all", label: "All", title: "Every hand, in order" },
+  { key: "flagged", label: "Flagged", title: "Hands that don't add up" },
+  { key: "all-ins", label: "All-ins", title: "Someone went all-in" },
+  { key: "folds", label: "Folds to pot bets", title: "Hero folded facing a bet of at least 90% of the pot" },
+  { key: "low", label: "Low confidence", title: "Flagged, partly off screen, under the HANDS panel, or a card fixed" },
+  { key: "won", label: "Biggest won", title: "Largest hero wins first" },
+  { key: "lost", label: "Biggest lost", title: "Largest hero losses first" },
+];
+
+/** Hero folded facing a bet or raise of at least 90% of the pot before it. */
+export function foldsToPotBet(hand: Hand): boolean {
+  let pot = 0;
+  let street = "";
+  let high = 0;
+  let facing = 0;
+  for (const a of hand.actions) {
+    if (a.street !== street) {
+      street = a.street;
+      high = 0;
+      facing = 0;
+    }
+    if (a.seat === hand.hero.seat && a.type === "FOLD") return facing >= 0.9 && facing > 0;
+    if ((a.type === "BET" || a.type === "RAISE") && a.to_amount > high) {
+      facing = pot > 0 ? (a.to_amount - high) / (pot / 100) : 0;
+      high = a.to_amount;
+    }
+    pot += Math.round(a.amount * 100);
+  }
+  return false;
+}
+
+function matches(hand: Hand, filter: Filter): boolean {
+  switch (filter) {
+    case "flagged":
+      return hand.flags.problems.length > 0;
+    case "all-ins":
+      return hand.actions.some((a) => a.all_in);
+    case "folds":
+      return foldsToPotBet(hand);
+    case "low":
+      return hand.flags.low_confidence || hand.flags.incomplete || hand.flags.covered || hand.flags.cards_resolved.length > 0;
+    case "won":
+      return (hand.result.hero_net ?? 0) > 0;
+    case "lost":
+      return (hand.result.hero_net ?? 0) < 0;
+    default:
+      return true;
+  }
+}
+
+export function ReviewSession({ id, hands, hasVideo }: { id: string; hands: Hand[]; hasVideo: boolean }) {
+  const [filter, setFilter] = useState<Filter>("all");
+  const [table, setTable] = useState<string>("");
+  const [picked, setPicked] = useState<Hand | null>(hands[0] ?? null);
+  const video = useRef<HTMLVideoElement>(null);
+  const tables = useMemo(() => [...new Set(hands.map((h) => h.table_name))].sort(), [hands]);
+
+  const shown = useMemo(() => {
+    const list = hands.filter((h) => (!table || h.table_name === table) && matches(h, filter));
+    if (filter === "won") list.sort((a, b) => (b.result.hero_net ?? 0) - (a.result.hero_net ?? 0));
+    if (filter === "lost") list.sort((a, b) => (a.result.hero_net ?? 0) - (b.result.hero_net ?? 0));
+    return list;
+  }, [hands, filter, table]);
+
+  const seek = (t: number) => {
+    const v = video.current;
+    if (!v) return;
+    v.currentTime = Math.max(0, t - 1);
+    void v.play().catch(() => {});
+  };
+  const open = (hand: Hand) => {
+    setPicked(hand);
+    seek(hand.start_ts);
+  };
+
+  return (
+    <div className="space-y-6">
+      {hasVideo ? (
+        <video
+          ref={video}
+          className="max-h-[60vh] w-full rounded-md bg-black"
+          src={`/poker/review/video/${encodeURIComponent(id)}`}
+          controls
+          preload="metadata"
+        />
+      ) : (
+        <p className="rounded-md border border-border px-3 py-2 text-sm text-muted-foreground">
+          The recording isn&apos;t in the video folders (PLO_REVIEW_VIDEO_DIRS), so jumping to the video is off.
+        </p>
+      )}
+
+      <SessionChart hands={hands} onPick={open} />
+
+      <div className="flex flex-wrap items-center gap-1.5">
+        {FILTERS.map((f) => (
+          <button
+            key={f.key}
+            title={f.title}
+            onClick={() => setFilter(f.key)}
+            className={`h-7 rounded-md px-2 font-mono text-[11px] ${filter === f.key ? "bg-foreground text-background" : "bg-secondary hover:bg-secondary/70"}`}
+          >
+            {f.label}
+          </button>
+        ))}
+        <select
+          value={table}
+          onChange={(e) => setTable(e.target.value)}
+          className="ml-auto h-7 rounded-md bg-secondary px-2 font-mono text-[11px]"
+          aria-label="Table"
+        >
+          <option value="">All tables</option>
+          {tables.map((t) => (
+            <option key={t} value={t}>
+              {t}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]">
+        <ol className="max-h-[70vh] space-y-px overflow-y-auto pr-1">
+          {shown.length === 0 && <li className="text-sm text-muted-foreground">No hands match.</li>}
+          {shown.map((h) => (
+            <li key={`${h.table_name}-${h.start_ts}`}>
+              <button
+                onClick={() => open(h)}
+                className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-secondary/60 ${picked === h ? "bg-secondary" : ""}`}
+              >
+                <span className="w-12 font-mono text-[10px] text-muted-foreground tabular-nums">{clock(h.start_ts)}</span>
+                <Cards cards={h.hero.cards} />
+                <span className="ml-auto flex items-center gap-1.5">
+                  {h.flags.problems.length > 0 && <span className="text-amber-400" title={h.flags.problems.join("; ")}>!</span>}
+                  {h.flags.incomplete && <span className="text-muted-foreground" title="partly off screen">◐</span>}
+                  {(h.equity?.all_in.length ?? 0) > 0 && <span className="font-mono text-[9px] text-muted-foreground">AI</span>}
+                  <span className={`w-14 text-right font-mono text-[12px] tabular-nums ${signedClass(h.result.hero_net)}`}>{money(h.result.hero_net, true)}</span>
+                </span>
+              </button>
+            </li>
+          ))}
+        </ol>
+        <div className="min-w-0">{picked ? <HandView hand={picked} onSeek={seek} /> : null}</div>
+      </div>
+    </div>
+  );
+}
